@@ -49,6 +49,7 @@ cleanup() { print -n "${ESC}[?25h"; }
 trap cleanup EXIT
 trap 'exit 0' INT TERM HUP
 print -n "${ESC}[?25l" # hide the cursor while the list shows
+print -n "${ESC}]2;Pull requests${ESC}\\" # the terminal title, which tells init.lua the list is running
 
 draw() {
   local out err cols=${$(stty size 2>/dev/null)[2]:-100}

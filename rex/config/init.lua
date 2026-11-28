@@ -131,14 +131,25 @@ rex.action{
       return
     end
     -- Another session's windows need the action attached to that session first.
-    local _, aerr = rex.session.attach{ session_id = s.session_id }
+    -- init.lua has no rex.session.attach, so it goes through rex.call.
+    local _, aerr = rex.call("session.attach", { session_id = s.session_id })
     if aerr ~= nil then error(aerr, 0) end
     local view, err = rex.session.view{ session_id = s.session_id }
     if view == nil then error(err, 0) end
     for _, w in ipairs(view.windows or {}) do
       if w.label == PRS_TAB then
-        rex.client.queue("session.select", { session_id = s.session_id, window_id = w.window_id })
-        return
+        -- After a Rex server restart the tab comes back as a plain shell, without rex-prs.sh.
+        -- rex-prs.sh sets its terminal title to PRS_TAB, so any other title means the list is gone:
+        -- close the tab and open a new one.
+        local t = w.focused_block_id and rex.call("block.method", {
+          session_id = s.session_id, block_id = w.focused_block_id, method = "title",
+        })
+        if t and t.title == PRS_TAB then
+          rex.client.queue("session.select", { session_id = s.session_id, window_id = w.window_id })
+          return
+        end
+        local _, cerr = rex.call("session.close_window", { session_id = s.session_id, window_id = w.window_id })
+        if cerr ~= nil then error(cerr, 0) end
       end
     end
     local w, werr = rex.session.new_window{
