@@ -30,6 +30,7 @@ Each script stops if you use it on the wrong system. The scripts do not delete l
 | `windows/herdr-app/` (Windows desktop app, read `windows/README.md`) | `C:\Users\<me>\.config\herdr-app` |
 | `windows/wsl/` | `~/.config/herdr-wsl/` and `~/.config/systemd/user/` in WSL |
 | `omp/extensions/`, `omp/launchagents/` | `~/.omp/agent/extensions/`, `~/Library/LaunchAgents/` |
+| `omp/config.yml`, `omp/mcp.json`, `omp/AGENTS.md` (my omp settings) | `~/.omp/agent/`. The install scripts do not copy these, because each computer keeps its own MCP servers. Copy them by hand. |
 | `orchestrator/.omp/` | `~/Projects/herdr-orchestrator-2026-11-08/.omp/` |
 | `claude/hooks/` | `~/.claude/hooks/` (the script also adds the hook to `~/.claude/settings.json`) |
 

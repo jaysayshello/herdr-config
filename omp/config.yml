@@ -1,0 +1,32 @@
+symbolPreset: nerd
+composer:
+  shape: claude
+  predictions: false
+theme:
+  dark: titanium
+  light: light
+update:
+  auto: true
+setupVersion: 3
+title:
+  icons: emoji
+modelRoles:
+  default: anthropic/claude-opus-5-5
+dev:
+  autoqaConsent: granted
+claudeResets:
+  autoRedeem5h: "yes"
+  autoRedeemWeekly: "yes"
+  autoRedeemFable: "yes"
+display:
+  toolActivity: concise
+  subagentLivePreview: true
+  showTurnTime: true
+hideThinkingBlock: true
+tui:
+  motion: full
+  reactions: false
+error:
+  notify: "on"
+terminal:
+  showProgress: true
