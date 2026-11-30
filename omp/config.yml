@@ -1,0 +1,7 @@
+hideThinkingBlock: true
+display:
+  toolActivity: concise
+  subagentLivePreview: true
+  showTurnTime: true
+tui:
+  reactions: false
