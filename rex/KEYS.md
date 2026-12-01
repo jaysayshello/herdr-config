@@ -16,7 +16,7 @@ Herdr spaces are Rex sessions, Herdr tabs are Rex tabs, and Herdr panes are Rex 
 | `Ctrl+Space` `Shift+N` | New session | Same (`prefix+shift+n`) |
 | `Ctrl+Space` `r` | Reload the Rex config | Same (`prefix+r`, reload config) |
 | `Ctrl+Space` `Shift+R` | Resize mode: arrows or `h/j/k/l` resize, `=` balances, Enter or Escape leaves | Same (`prefix+shift+r`) |
-| `Ctrl+Space` `g` | Show the `Pull requests` tab of the `orchestrator` session, opening it (with `rex-prs.sh`) if it is missing | New. Herdr showed pull requests in its sidebar (t3-prs) |
+| `Ctrl+Space` `g` | Show the `Pull requests` tab of the `orchestrator` session, opening it (with `rex-prs.sh`) if it is missing. A tab that came back from a Rex restart as a plain shell is closed and opened again | New. Herdr showed pull requests in its sidebar (t3-prs) |
 | `Ctrl+A` / `Ctrl+D` | Focus the pane to the left / right | Same |
 | `Ctrl+E` / `Ctrl+Q` | Split the pane right / down | Same |
 | `Alt+W` | Close the pane | Same |
