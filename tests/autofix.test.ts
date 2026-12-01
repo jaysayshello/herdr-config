@@ -34,6 +34,7 @@ interface Record {
 	url: string;
 	head: string;
 	terminal?: string;
+	spaceId?: string;
 	dir?: string;
 }
 
@@ -44,6 +45,8 @@ let clones: string;
 let state: string;
 let pollEvent: string;
 const clonedTo: string[] = [];
+// The herdr_watch starts of herdr-watch.ts (here a fake starter, shared as that extension shares it).
+const watched: { terminal: string; afterTurn: number; prompt: string }[] = [];
 
 const pr = (name: string, number: number, draft: boolean, head = "a".repeat(40)): OpenPr => ({
 	id: `id-${name}-${number}`,
@@ -150,6 +153,12 @@ beforeAll(async () => {
 	expect(mod.CLONES).toBe(clones);
 	pollEvent = (await import(orchFile(repo, "extensions/herdr-pr-ready.ts"))).POLL_EVENT;
 	mod.default(pi);
+	const { shareWatch } = await import(orchFile(repo, "tools/herdr.ts"));
+	shareWatch(async (terminal: string, afterTurn: number, prompt: string) => {
+		watched.push({ terminal, afterTurn, prompt });
+		if (prompt.endsWith("example/other#3")) throw new Error("autofix test: no watch");
+		return { terminal, watching: true };
+	});
 }, LONG);
 
 afterAll(async () => {
@@ -188,6 +197,27 @@ test(
 			const info = await get(r.terminal!);
 			expect(fs.realpathSync(info.foreground?.cwd ?? info.cwd ?? "")).toBe(clone);
 			expect(taskOf(r.terminal!)).toContain(`Work only in your own clone of ${r.url.split("/").slice(3, 5).join("/")} at ${clone}`);
+		}
+
+		// A started agent whose watch starts gets its WORKING box and no orchestrator turn, so Herdr
+		// plays no done sound for it. If the watch fails (other#3), the orchestrator gets the turn.
+		for (const [n, name] of [[1, "demo"], [2, "demo"], [3, "other"]] as const) {
+			const t = recordOf(n)!.terminal!;
+			expect(watched).toContainEqual({ terminal: t, afterTurn: 0, prompt: `Fix Compass and Semgrep findings on example/${name}#${n}` });
+			const msg = pi.sent.find(s => s.message.customType === "herdr-pr-autofix" && s.message.content!.includes(`terminal: ${t}\n`))!;
+			const boxes = pi.sent.filter(s => s.message.customType === "herdr-pr-autofix-box" && s.message.content!.includes(`/${t})`));
+			if (n === 3) {
+				expect(msg.message.content).toContain("watch: none");
+				expect(msg.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+				expect(boxes).toHaveLength(0);
+				continue;
+			}
+			expect(msg.message.content).toContain("watch: started, box shown");
+			expect(msg.options).toEqual({ deliverAs: "nextTurn" });
+			expect(boxes).toHaveLength(1);
+			expect(boxes[0].message).toMatchObject({ display: true, excludeFromContext: true });
+			expect(boxes[0].message.content).toContain(`WORKING}}$ Fix Compass and Semgrep findings on example/demo#${n} (reviewers) |`);
+			expect(boxes[0].message.content).toContain(`| More: [reviewers, demo#${n}](herdr-focus://${recordOf(n)!.spaceId}/${t}) |`);
 		}
 	},
 	LONG,

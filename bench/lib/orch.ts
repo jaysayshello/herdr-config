@@ -1,7 +1,7 @@
 // Loads the orchestrator's extensions and tools from the repo checkout, outside omp, with a fake
 // `pi`: exec runs real commands (in the sandbox env), and messages, tools, commands and events are
 // recorded with the time they happened. "@oh-my-pi/pi-coding-agent" is a stub module: the files
-// use only its types and `theme`.
+// use only its types and `theme`. The pi-tui JSX runtime is a stub too: jsx() returns its node.
 import "./guard.ts";
 import * as path from "node:path";
 import { plugin } from "bun";
@@ -15,6 +15,10 @@ plugin({
 			loader: "object",
 			exports: { theme: { fg: (_c: string, s: string) => s, bg: (_c: string, s: string) => s, bold: id, italic: id, dim: id } },
 		}));
+		build.module("@oh-my-pi/pi-tui/jsx-runtime", () => ({
+			loader: "object",
+			exports: { jsx: (type: string, props: unknown) => ({ type, props }) },
+		}));
 	},
 });
 
@@ -25,7 +29,7 @@ const zod: any = new Proxy(function () {}, { get: () => zod, apply: () => zod })
 
 export interface Sent {
 	at: number;
-	message: { customType?: string; content?: string };
+	message: { customType?: string; content?: string; display?: boolean; excludeFromContext?: boolean };
 	options: unknown;
 }
 
@@ -42,6 +46,7 @@ export function fakePi(opts: { exec?: (cmd: string, args: string[], o?: ExecOpti
 		zod,
 		tools: new Map<string, any>(),
 		commands: new Map<string, any>(),
+		renderers: new Map<string, (message: Sent["message"]) => unknown>(),
 		sent: [] as Sent[],
 		execs: [] as { at: number; ms: number; cmd: string; args: string[] }[],
 		async exec(cmd: string, args: string[], o: ExecOptions = {}) {
@@ -69,6 +74,9 @@ export function fakePi(opts: { exec?: (cmd: string, args: string[], o?: ExecOpti
 		},
 		registerCommand(name: string, cmd: any) {
 			pi.commands.set(name, cmd);
+		},
+		registerMessageRenderer(type: string, fn: (message: Sent["message"]) => unknown) {
+			pi.renderers.set(type, fn);
 		},
 		sendMessage(message: Sent["message"], options: unknown) {
 			pi.sent.push({ at: now(), message, options });

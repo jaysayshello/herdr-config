@@ -101,7 +101,7 @@ const BALANCE = path.join(process.env.HERDR_APP_HOME ?? path.join(os.homedir(), 
 // the watch of extensions/herdr-watch.ts at once, which saves the model a herdr_watch call.
 // Custom tools get no pi.events, and omp loads each extension as a new module copy, so the
 // extension of the main session puts its starter on globalThis (shareWatch) for these tools.
-export type StartWatch = (terminal: string, afterTurn: number, prompt: string, signal?: AbortSignal) => Promise<object>;
+export type StartWatch = (terminal: string, afterTurn: number, prompt: string, signal?: AbortSignal) => Promise<{ watching: boolean }>;
 const WATCH_KEY = Symbol.for("herdr-watch:start");
 const watchHost = globalThis as unknown as Record<symbol, StartWatch | undefined>;
 
@@ -114,8 +114,13 @@ export function shareWatch(start: StartWatch): () => void {
 }
 
 // The `watch` part of a send result: what herdr_watch returns, or why no watch started. A failed
-// watch must not fail a send that worked.
-async function startWatch(prompt: string | undefined, terminal: string, afterTurn: number, signal?: AbortSignal) {
+// watch must not fail a send that worked. herdr-pr-autofix.ts also starts its watches with it.
+export async function startWatch(
+	prompt: string | undefined,
+	terminal: string,
+	afterTurn: number,
+	signal?: AbortSignal,
+): Promise<{ watch?: { watching: boolean; note?: string } }> {
 	if (!prompt?.trim()) return {};
 	const start = watchHost[WATCH_KEY];
 	const none = (why: string) => ({

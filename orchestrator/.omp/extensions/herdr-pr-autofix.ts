@@ -12,6 +12,8 @@
 // working tree. It starts in the folder of an omp or Claude terminal that has the pull request's
 // link in a tracking file (TRACKING; terminals in SPACE and in the orchestrator's folder do not
 // count), else in its clone. The orchestrator gets a <herdr-pr-autofix> message with the folder.
+// For a started agent, this file starts the watch and shows the WORKING box itself, and that
+// message starts no turn: an orchestrator turn only for the box ended in Herdr's done sound.
 // A pane closes, with a <herdr-pr-autofix-closed> message, and its clone is deleted, when its
 // agent is done (done or idle at two polls in a row, at the same turn) or when the pull request
 // is merged or closed, even if the agent still runs. A blocked agent or one with an error keeps
@@ -21,7 +23,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { agentTool, herdrClient } from "../tools/herdr.ts";
+import { jsx } from "@oh-my-pi/pi-tui/jsx-runtime";
+import { agentTool, herdrClient, startWatch } from "../tools/herdr.ts";
 import { type OpenPr, POLL_EVENT, type Poll } from "./herdr-pr-ready.ts";
 import { FORGET_EVENT } from "./herdr-watch.ts";
 
@@ -68,6 +71,8 @@ interface Agent {
 }
 // The name of an agent's pane in messages: `demo#42`.
 const paneName = (repo: string, number: number) => `${repo.split("/")[1]}#${number}`;
+// The custom type of the WORKING box row, which omp draws as markdown, as the orchestrator's own boxes.
+const BOX = "herdr-pr-autofix-box";
 type Reason = "done" | "merged" | "closed";
 // The folder an agent starts in, how it was found, its own folder in CLONES and its clone there.
 interface Where {
@@ -121,9 +126,24 @@ function message(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
+// The box of a started agent, as the orchestrator wrote it (APPEND_SYSTEM.md, "Fix agents for pull
+// requests moved to ready").
+function startedBox(p: OpenPr, o: Outcome): string {
+	const pr = `${p.repository.nameWithOwner}#${p.number}`;
+	const home = os.homedir();
+	const folder = o.folder?.startsWith(`${home}/`) ? `~${o.folder.slice(home.length)}` : o.folder;
+	return [
+		`| 🟡 $\\textcolor{cyan}{\\textbf{WORKING}}$ Fix Compass and Semgrep findings on ${pr} (${SPACE}) |`,
+		"|---|",
+		`| Pane ${o.pane} · Folder ${folder} · PR: [${pr}](${p.url}) |`,
+		`| More: [${SPACE}, ${o.pane}](herdr-focus://${o.spaceId}/${o.terminal}) |`,
+	].join("\n");
+}
+
 export default function herdrPrAutofix(pi: ExtensionAPI) {
 	if (!ENABLED) return;
 	const herdr = herdrClient(pi.exec);
+	pi.registerMessageRenderer(BOX, message => jsx("md", { text: String(message.content) }));
 	// The urls of the drafts at the last poll of this session.
 	let drafts: Set<string> | undefined;
 	// terminal -> the turn at which the last poll saw it done.
@@ -235,28 +255,40 @@ export default function herdrPrAutofix(pi: ExtensionAPI) {
 		for (const { p, o, dir } of runs) {
 			const { spaceId, terminal } = o;
 			agents.push({ url: p.url, repo: p.repository.nameWithOwner, number: p.number, title: p.title, head: p.headRefOid, spaceId, terminal, dir });
-			tell(p, o);
+			await tell(p, o);
 		}
 	}
 
-	function send(type: string, lines: string[]) {
+	// turn false: the model reads it at its next turn, and it starts none.
+	function send(type: string, lines: string[], turn = true) {
 		pi.sendMessage(
 			{ customType: type, content: `<${type}>\n${lines.join("\n")}\n</${type}>`, display: false, attribution: "agent" },
-			{ deliverAs: "aside", triggerTurn: true },
+			turn ? { deliverAs: "aside", triggerTurn: true } : { deliverAs: "nextTurn" },
 		);
 	}
 
-	function tell(p: OpenPr, o: Outcome) {
-		send("herdr-pr-autofix", [
-			`result: ${o.result}`,
-			`repo: ${p.repository.nameWithOwner}`,
-			`number: ${p.number}`,
-			`title: ${p.title}`,
-			`url: ${p.url}`,
-			...(o.terminal ? [`space: ${SPACE}`, `space_id: ${o.spaceId}`, `pane: ${o.pane}`, `terminal: ${o.terminal}`] : []),
-			...(o.folder ? [`folder: ${o.folder}`] : []),
-			...(o.note ? [`note: ${o.note}`] : []),
-		]);
+	// A started agent whose watch starts gets its box here, with no turn. Without the watch, the
+	// orchestrator gets a turn and calls herdr_watch itself.
+	async function tell(p: OpenPr, o: Outcome) {
+		const prompt = `Fix Compass and Semgrep findings on ${p.repository.nameWithOwner}#${p.number}`;
+		const terminal = o.result === "started" ? o.terminal : undefined;
+		const quiet = terminal ? (await startWatch(prompt, terminal, 0)).watch?.watching === true : false;
+		if (quiet) pi.sendMessage({ customType: BOX, content: startedBox(p, o), display: true, attribution: "agent", excludeFromContext: true });
+		send(
+			"herdr-pr-autofix",
+			[
+				`result: ${o.result}`,
+				`repo: ${p.repository.nameWithOwner}`,
+				`number: ${p.number}`,
+				`title: ${p.title}`,
+				`url: ${p.url}`,
+				...(o.terminal ? [`space: ${SPACE}`, `space_id: ${o.spaceId}`, `pane: ${o.pane}`, `terminal: ${o.terminal}`] : []),
+				...(o.folder ? [`folder: ${o.folder}`] : []),
+				...(o.note ? [`note: ${o.note}`] : []),
+				...(terminal ? [`watch: ${quiet ? "started, box shown" : "none"}`] : []),
+			],
+			!quiet,
+		);
 	}
 
 	// Closes the agent's pane, deletes its folder in CLONES, and returns the record without them.
