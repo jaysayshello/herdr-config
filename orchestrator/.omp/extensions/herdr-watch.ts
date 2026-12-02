@@ -24,7 +24,7 @@ const START_MS = 60_000;
 const SETTLE_MS = 0;
 const FOLLOW_MS = 10 * 60_000;
 const MAX_MS = 4 * 3_600_000;
-const ANSWER_MAX = 6_000;
+export const ANSWER_MAX = 6_000;
 const WIDGET = "herdr-watch";
 // herdr-resume.ts writes this breadcrumb in each worker: created_ms, then the session file.
 const CRUMBS = path.join(os.homedir(), ".local/state/omp-herdr-resume");
@@ -89,7 +89,7 @@ function shortTitle(title: string | undefined): string {
 	return m ? m[1].trim().split(/\s+/).slice(0, 4).join(" ") : "";
 }
 
-function links(text: string): string[] {
+export function links(text: string): string[] {
 	const found = text.match(/https?:\/\/[^\s<>()`"'|\]]+/g) ?? [];
 	return [...new Set(found.map(l => l.replace(/[.,;:]+$/, "")))].slice(0, 5);
 }

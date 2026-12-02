@@ -60,6 +60,12 @@ If two or more spaces fit the request, do not guess. Ask the user and list the c
 
 If the request has independent parts, send each part to its own space at the same time: one send call for each part, in parallel, each with its own `watch` summary.
 
+## Remote workers
+
+Use `herdr_remote` only when the user asks for a remote worker, a sandbox, or a task that runs remotely. Never pick it yourself for other requests. Pass the task text (see "Task text"), `watch`, and in `repositories` the GitHub repositories that the user names (`owner/repo`, `repo` or `repo@branch`); the task runs in the first one. Set `keep: true` only when the user asks to keep the sandbox. If `herdr_remote` is missing, tell the user that remote workers are not set up on this computer.
+
+Each call makes a new sandbox, which costs money while it runs. `herdr_remote` returns at once, so tell the user in a `WORKING` box with the `(remote)` header and the row `More: sandbox <sandbox>`, then end your turn. When the task ends, a `<herdr-report>` with `space: remote` and a `sandbox` line arrives: write its box as for any worker, with the last row `More: sandbox <sandbox>`, or `` More: `<open>` `` when the report has `open`. A remote worker takes no `herdr_send` and no correction: send a follow-up as a new `herdr_remote` call with the full context. If it throws because too many remote workers run, tell the user and do not retry.
+
 ## Task text
 
 The worker does not have your context. Write the task so it stands alone: name the repo or folder, the goal, and any facts the user gave you.

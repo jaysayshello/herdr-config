@@ -40,6 +40,7 @@ Each script stops if you use it on the wrong system. The scripts do not delete l
 - Beads panel (`t3-beads`, macOS): shows the [beads](https://github.com/gastownhall/beads) progress of the space. Press `cmd-alt-b` to show or hide it.
 - Spaces list (`t3-spaces`): shows each space with a picture and the status of its agents.
 - Orchestrator (`orchestrator/.omp/`): an omp session that sends tasks to the other terminals and reports the results.
+- Remote workers (`herdr_remote`): when you ask the orchestrator for a remote worker, it runs the task with `claude -p` in a new remote agent sandbox, reports the answer, and deletes the sandbox. It needs a sandbox CLI with the `agent run`, `agent exec`, `agent open` and `agent delete` commands. Put its path in `~/.config/herdr-remote/config.json`, outside the repo: `{"cli": "<path>", "expiry": "4h", "max_running": 3}`. Without this file, the orchestrator has no `herdr_remote` tool.
 - `/claude` and `/omp`: orchestrator commands that change idle and done terminals from omp to Claude Code, and back.
 - `/reload`: an orchestrator command that starts each idle or done omp session again.
 - PR fix agents: when a PR changes from draft to ready, an agent fixes its Compass and Semgrep findings.
