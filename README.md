@@ -17,7 +17,7 @@ cd herdr-config
 
 Each script stops if you use it on the wrong system. The scripts do not delete live files. Before a script replaces a file, it keeps a copy of the old file in `~/.local/state/herdr-config/backup-<time>/`. After the first install, start each Claude Code session again to load the Herdr hook.
 
-- Add `--files-only` to copy only the files, without changes to launchd, systemd or the Focus apps.
+- Add `--files-only` to copy only the files, without changes to launchd, systemd or the focus link handlers.
 - Set `HERDR_ORCHESTRATOR=<folder>` to use a different orchestrator folder. On macOS, `REX_ORCHESTRATOR=<folder>` does the same for Rex.
 - Set `HERDR_APP_HOME=<folder>` to use a different Herdr app folder.
 
@@ -37,14 +37,14 @@ Each script stops if you use it on the wrong system. The scripts do not delete l
 ## Features
 
 - Pull requests panel (`t3-prs`): shows the CI state, approvals and comments of each PR. Right-click a PR to copy it, merge it, close it, change it to Ready or Draft, or ask for a fix agent. Press `cmd-alt-p` on macOS or `ctrl-shift-g` on Windows to move the keyboard into the list, and `ctrl-d` or `Esc` to go back to the pane. From the leftmost pane, `ctrl-a` goes back into the list, on the row you left. In the list, use the arrow keys to move, `Enter` to open a PR or fold a group, and `[` and `]` to fold and open a group. `Space` opens a quick view of the PR in the middle of the window, with its title, description and changed files; `Esc` or `Space` closes it. Each action has its own key, in the list and in the quick view: `c` to copy, `d` to change Ready or Draft, `t` to merge, `f` to ask for a fix agent and `x` to close. `t` merges a PR that is approved, or that is in a repo that needs no review, when GitHub permits the merge; otherwise it says why not. For a Terraform PR that Atlantis plans, `t` comments `atlantis apply` instead of a merge. `r` refreshes. The bottom of the list shows the keys of the row.
-- Beads panel (`t3-beads`, macOS): shows the [beads](https://github.com/gastownhall/beads) progress of the space. Press `cmd-alt-b` to show or hide it.
+- Beads panel (`t3-beads`): shows the [beads](https://github.com/gastownhall/beads) progress of the space. Press `cmd-alt-b` on macOS or `ctrl-shift-i` on Windows to show or hide it. On Windows, `bd` must be installed where the space runs (in WSL for WSL spaces).
 - Spaces list (`t3-spaces`): shows each space with a picture and the status of its agents.
 - Orchestrator (`orchestrator/.omp/`): an omp session that sends tasks to the other terminals and reports the results.
 - Remote workers (`herdr_remote`): when you ask the orchestrator for a remote worker, it runs the task with `claude -p` in a new remote agent sandbox, reports the answer, and deletes the sandbox. It needs a sandbox CLI with the `agent run`, `agent exec`, `agent open` and `agent delete` commands. Put its path in `~/.config/herdr-remote/config.json`, outside the repo: `{"cli": "<path>", "expiry": "4h", "max_running": 3}`. Without this file, the orchestrator has no `herdr_remote` tool.
 - `/claude` and `/omp`: orchestrator commands that change idle and done terminals from omp to Claude Code, and back.
 - `/reload`: an orchestrator command that starts each idle or done omp session again.
 - PR fix agents: when a PR changes from draft to ready, an agent fixes its Compass and Semgrep findings.
-- Focus links: `Herdr Focus.app` opens a `herdr-focus://` link and shows its terminal (macOS).
+- Focus links: a click on a `herdr-focus://` link shows its terminal and pulses its border green. On macOS, `Herdr Focus.app` opens the link. On Windows, `scripts/herdr-focus.ps1` opens it.
 - AI usage panel (`t3-usage`, Windows): shows the Claude and OpenAI token use and limits. Press `ctrl-shift-u` to show or hide it.
 - Rex (`rex/`, macOS): the same keys and orchestrator for the Rex app. Read `rex/README.md`.
 

@@ -4,6 +4,8 @@
 
 - Windows keys: `ctrl` or `alt` in place of `cmd`. New spaces open in WSL.
 - Pull requests panel keys: `ctrl-shift-g` moves the keyboard into the list (macOS uses `cmd-alt-p`). `ctrl-d`, `ctrl-a`, `Space` and the action keys work as on macOS. `f` asks for a fix agent only for a PR of gh's active account in WSL, because the orchestrator's fix agents watch only that account.
+- Beads panel key: `ctrl-shift-i` (macOS uses `cmd-alt-b`). The sidebar footer also has a Show beads row.
+- Focus links: `install-windows.sh` registers `scripts/herdr-focus.ps1` for `herdr-focus://` links, for the current Windows user only (no admin). With omp in WSL, a link has the app's space id (`wsl/sp...`) and hc's terminal id (`t40`).
 - `balance-panes.ps1` in place of the shell script.
 - macOS-style window buttons at the top left (`t3-chrome/lights.js`, also copied into `t3-tabs`).
 - One Spaces list: the WSL spaces first, then this computer's, with no machine headings.

@@ -2,7 +2,7 @@
 # Installs the Windows Herdr setup. Run it in WSL: Herdr's terminals and omp run there.
 # One way only: repo -> live.
 #   ./install-windows.sh               copy the files, then set up the parts that need it
-#   ./install-windows.sh --files-only  copy the files only: no systemd or Startup shortcut
+#   ./install-windows.sh --files-only  copy the files only: no systemd, Startup shortcut or link handler
 # It installs windows/herdr-app/ into the Windows app folder (%USERPROFILE%\.config\herdr-app),
 # windows/wsl/ (omp session resume for bash, the omp-update timer), omp/, orchestrator/ and claude/.
 # It never deletes a live file, and it saves each file it replaces under
@@ -46,5 +46,14 @@ systemctl --user daemon-reload && systemctl --user enable --now omp-update.timer
   $l.WorkingDirectory = $env:USERPROFILE
   $l.WindowStyle = 7
   $l.Save()'
-echo "Set up the omp-update timer and the Herdr WSL keepalive shortcut."
+# herdr-focus:// links (the orchestrator's More rows) open with scripts/herdr-focus.ps1, for this
+# Windows user only (HKCU, no admin). conhost --headless: no console window opens on a click.
+# shellcheck disable=SC2016 # PowerShell expands these, not sh.
+/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -Command '
+  $k = "HKCU:\Software\Classes\herdr-focus"
+  [void](New-Item -Path "$k\shell\open\command" -Force)
+  Set-Item -Path $k -Value "URL:Herdr focus"
+  [void](New-ItemProperty -Path $k -Name "URL Protocol" -Value "" -Force)
+  Set-Item -Path "$k\shell\open\command" -Value "`"$env:SystemRoot\System32\conhost.exe`" --headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$env:USERPROFILE\.config\herdr-app\scripts\herdr-focus.ps1`" `"%1`""'
+echo "Set up the omp-update timer, the Herdr WSL keepalive shortcut and the herdr-focus:// link handler."
 check_herdr_app
