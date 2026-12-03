@@ -22,7 +22,7 @@ const ME = "me";
 interface HcGet {
 	turn?: number;
 	cwd?: string;
-	foreground?: { cwd?: string } | null;
+	foreground?: { cwd?: string; argv?: string[] } | null;
 	status?: { app?: string; state?: string } | null;
 }
 interface LsSpace {
@@ -100,6 +100,10 @@ async function poll(open: OpenPr[], done: MergedPr[] = []) {
 	await waitFor(() => fs.existsSync(drafts) && fs.readFileSync(drafts, "utf8") !== before, "poll handled", 120_000, 50);
 }
 
+// A request of the Pull requests panel (key f): one pull request link per line in the request file.
+const requestFile = () => path.join(state, "herdr-pr-autofix/requests");
+const ask = (...urls: string[]) => fs.appendFileSync(requestFile(), urls.map(u => `${u}\n`).join(""));
+
 beforeAll(async () => {
 	sb = prepareSandbox(repo);
 	state = path.join(sb.home, ".local/state");
@@ -162,12 +166,44 @@ beforeAll(async () => {
 }, LONG);
 
 afterAll(async () => {
+	await pi?.fire("session_shutdown");
 	for (const s of (await reviewers().catch(() => [])) ?? []) await instance?.app(["do", "space.close", "--id", s.id, "--confirmed", "true"]).catch(() => {});
 	if (sb) await stopAll(sb);
 });
 
 const drafts = [pr("demo", 1, true), pr("demo", 2, true), pr("other", 3, true)];
 const ready = [pr("demo", 1, false), pr("demo", 2, false), pr("other", 3, false)];
+
+test(
+	"a request that comes before the first poll waits for it, then starts an agent for a pull request that never was a draft",
+	async () => {
+		const seven = pr("demo", 7, false);
+		ask(seven.url);
+		// A real wait: nothing marks that the file watcher saw the request and left it, so give it time.
+		await Bun.sleep(500);
+		expect(fs.existsSync(requestFile())).toBe(true);
+		expect(sent("herdr-pr-autofix")).toHaveLength(0);
+		await poll([seven]);
+		const msgs = sent("herdr-pr-autofix");
+		expect(msgs).toHaveLength(1);
+		expect(msgs[0]).toContain("result: started");
+		expect(msgs[0]).toContain(`url: ${seven.url}`);
+		expect(fs.existsSync(requestFile())).toBe(false);
+		const rec = recordOf(7)!;
+		expect(await paneTerminals(1)).toEqual([rec.terminal!]);
+		const t = taskOf(rec.terminal!);
+		expect(t).toContain("The user asked for a fix of its findings at head commit aaaaaaa.");
+		expect(t).not.toContain("moved from draft");
+		expect(t).toContain("review comments that other tools (bots) left on the head commit");
+		// Its pull request closes, so the tests below start with no pane, no record and no messages.
+		await poll([]);
+		expect(await paneTerminals(0)).toEqual([]);
+		expect(recordOf(7)).toBeUndefined();
+		pi.sent.length = 0;
+		clonedTo.length = 0;
+	},
+	LONG,
+);
 
 test(
 	"3 pull requests that move to ready in one poll get 3 agents side by side, each in its own clone",
@@ -193,7 +229,9 @@ test(
 			const clone = path.join(r.dir!, "repo");
 			const branch = await run("git", ["-C", clone, "branch", "--show-current"]);
 			expect(branch.stdout.trim()).toBe(`branch-${r.url.split("/").at(-1)}`);
-			// It starts in its clone and its task names that clone.
+			// It starts in its clone and its task names that clone. hc can report the shell of a split
+			// pane (in the folder of the pane it split from) for a moment after omp started.
+			await waitFor(async () => (await get(r.terminal!)).foreground?.argv?.[0] === "omp", "omp in the foreground", 10_000, 50);
 			const info = await get(r.terminal!);
 			expect(fs.realpathSync(info.foreground?.cwd ?? info.cwd ?? "")).toBe(clone);
 			expect(taskOf(r.terminal!)).toContain(`Work only in your own clone of ${r.url.split("/").slice(3, 5).join("/")} at ${clone}`);
@@ -295,6 +333,63 @@ test(
 		// Only the record of demo#1 is left, with no pane and no clone, and the clones folder is empty.
 		expect(records().map(r => [r.url.split("/").at(-1), r.terminal, r.dir])).toEqual([["1", undefined, undefined]]);
 		expect(fs.readdirSync(clones)).toEqual([]);
+	},
+	LONG,
+);
+
+test(
+	"a request starts one agent at once for a link sent twice, also at a head commit that had one; a second request while it runs gets an error",
+	async () => {
+		const n = sent("herdr-pr-autofix").length;
+		const clones0 = clonedTo.length;
+		// demo#1 had an agent at this head commit, and its pull request does not move.
+		ask(ready[0].url, ready[0].url);
+		await waitFor(() => sent("herdr-pr-autofix").length > n, "request handled", 120_000, 50);
+		const terminals = await paneTerminals(1);
+		expect(terminals).toHaveLength(1);
+		let msgs = sent("herdr-pr-autofix").slice(n);
+		expect(msgs).toHaveLength(1);
+		expect(msgs[0]).toContain("result: started");
+		expect(msgs[0]).toContain(`url: ${ready[0].url}`);
+		expect(clonedTo).toHaveLength(clones0 + 1);
+		await waitFor(() => records().some(r => r.terminal === terminals[0]), "record saved", 10_000, 50);
+		expect(taskOf(terminals[0])).toContain("The user asked for a fix");
+
+		ask(ready[0].url);
+		await waitFor(() => sent("herdr-pr-autofix").length > n + 1, "second request handled", 120_000, 50);
+		msgs = sent("herdr-pr-autofix").slice(n);
+		expect(msgs).toHaveLength(2);
+		expect(msgs[1]).toContain("result: error");
+		expect(msgs[1]).toContain("note: a fix agent already runs for it");
+		expect(await paneTerminals(1)).toEqual(terminals);
+		expect(clonedTo).toHaveLength(clones0 + 1);
+		// The next poll starts no other agent.
+		await poll([ready[0]]);
+		expect(sent("herdr-pr-autofix")).toHaveLength(n + 2);
+	},
+	LONG,
+);
+
+test(
+	"a request for a link that is not one of your open pull requests starts nothing and reports an error",
+	async () => {
+		const theirs = { ...pr("demo", 5, false), author: { login: "someone" } };
+		await poll([ready[0], theirs]);
+		const n = sent("herdr-pr-autofix").length;
+		const clones0 = clonedTo.length;
+		const gone = "https://github.com/example/demo/pull/99";
+		ask(gone, theirs.url);
+		await waitFor(() => sent("herdr-pr-autofix").length >= n + 2, "requests handled", 120_000, 50);
+		const msgs = sent("herdr-pr-autofix").slice(n);
+		expect(msgs).toHaveLength(2);
+		for (const [m, url] of [[msgs[0], gone], [msgs[1], theirs.url]]) {
+			expect(m).toContain("result: error");
+			expect(m).toContain(`url: ${url}`);
+			expect(m).toContain("note: not one of your open pull requests");
+		}
+		expect(clonedTo).toHaveLength(clones0);
+		expect(await paneTerminals(1)).toHaveLength(1);
+		expect(fs.existsSync(requestFile())).toBe(false);
 	},
 	LONG,
 );
