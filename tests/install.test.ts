@@ -84,6 +84,7 @@ test("a new home gets every file in its live place and the Claude hook on each e
 		["herdr-app/mods/t3-prs/main.js", ".config/herdr-app/mods/t3-prs/main.js"],
 		["omp/launchagents/com.jay.omp-update.plist", "Library/LaunchAgents/com.jay.omp-update.plist"],
 		["omp/extensions/herdr-resume.ts", ".omp/agent/extensions/herdr-resume.ts"],
+		["omp/extensions/esc-clear.ts", ".omp/agent/extensions/esc-clear.ts"],
 		["orchestrator/.omp/tools/herdr.ts", "Projects/herdr-orchestrator-2026-11-08/.omp/tools/herdr.ts"],
 		["claude/hooks/herdr-claude.sh", ".claude/hooks/herdr-claude.sh"],
 		["rex/config/init.lua", ".config/rex/init.lua"],

@@ -107,11 +107,11 @@ register_claude_hook() {
   rm -f "$old" "$new"
 }
 
-# The parts that are the same on both: omp's per-terminal session resume, the orchestrator
-# space's prompt, agents, herdr_* tools and extensions (herdr_watch, the spaces list, PR notices,
-# PR fix agents, /reload, /claude and /omp), and the Claude Code hook.
+# The parts that are the same on both: omp's per-terminal session resume and Esc twice to clear
+# the prompt, the orchestrator space's prompt, agents, herdr_* tools and extensions (herdr_watch,
+# the spaces list, PR notices, PR fix agents, /reload, /claude and /omp), and the Claude Code hook.
 put_shared() {
-  put "$REPO/omp" "$HOME/.omp/agent" extensions/herdr-resume.ts
+  put "$REPO/omp" "$HOME/.omp/agent" extensions/herdr-resume.ts extensions/esc-clear.ts
   put "$REPO/orchestrator/.omp" "$ORCHESTRATOR/.omp" APPEND_SYSTEM.md agents tools lib extensions
   put "$REPO/claude" "$HOME/.claude" hooks/herdr-claude.sh
   register_claude_hook
