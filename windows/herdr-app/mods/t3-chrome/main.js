@@ -27,6 +27,8 @@ const barsShown = () => !find(layout(), "tabs")?.hidden;
 // The AI usage panel (t3-usage, layout node "usage"). Herdr's own layout.toggle hides it with no
 // gap and keeps the choice across restarts; this row is where to find it again once hidden.
 const usageNode = () => find(layout(), "usage");
+// The Beads panel (t3-beads, layout node "beads"), the same way.
+const beadsNode = () => find(layout(), "beads");
 let moving = false;
 async function toggleBars(cx) {
   if (moving) return;
@@ -89,6 +91,8 @@ export default class WorkspaceChrome extends View {
         .child(row("bars", shown ? "bars-hide" : "bars-show", shown ? "Hide tab bar" : "Show tab bar", () => run("t3-chrome.bars")))
         .when(Boolean(usageNode()), el => el.child(row("usage", "usage",
           usageNode().hidden ? "Show AI usage" : "Hide AI usage", () => run("layout.toggle", { id: "usage" }))))
+        .when(Boolean(beadsNode()), el => el.child(row("beads", "beads",
+          beadsNode().hidden ? "Show beads" : "Hide beads", () => run("layout.toggle", { id: "beads" }))))
         .child(row("settings", "settings", "Settings", () => run("app.settings"))
           .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent))));
     }
