@@ -17,6 +17,9 @@ const COPIES = [
 let open = prFixture(2, 0);
 let polls = 0;
 
+// The quick view's details of any pull request.
+const DETAILS = { data: { repository: { pullRequest: { body: "Fixes the **thing**.", additions: 12, deletions: 3, changedFiles: 2,
+	files: { nodes: [{ path: "src/a.js", additions: 10, deletions: 1 }, { path: "README.md", additions: 2, deletions: 2 }] } } } } };
 const ok = (data: unknown): ExecResult => ({ code: 0, stdout: JSON.stringify(data), stderr: "" });
 // gh's answers to a poll: macOS asks for the viewer's pull requests; Windows asks for the login,
 // the accounts (`gh auth status`) and a search per account.
@@ -30,6 +33,7 @@ async function answer(cmd: string, args: string[]): Promise<ExecResult> {
 		polls++;
 		return ok({ data: { search: { nodes: open.data.viewer.pullRequests.nodes } } });
 	}
+	if (cmd === "gh" && args[0] === "api" && query.includes("changedFiles")) return ok(DETAILS);
 	if (cmd === "gh" && query === "query={ viewer { login } }") return ok({ data: { viewer: { login: "bench-user" } } });
 	if (cmd === "gh" && args[0] === "auth") return { code: 0, stdout: "  Logged in to github.com account bench-user (keyring)", stderr: "" };
 	return { code: 1, stdout: "", stderr: "not in this test" };
@@ -189,14 +193,40 @@ for (const { name, Mod } of COPIES) {
 			expect(await until(() => vm.mod.active())).toBe(false);
 		});
 
-		test("Space opens the menu of the row; Down and Enter run its second item", async () => {
+		// The quick view is a second copy of the mod, opened with props.preview, as Herdr opens the dialog.
+		const quickView = (props: Record<string, unknown>) => new ModVm(Mod).init({ ...props, overlay: "quick" });
+		const viewKey = (view: ModVm, k: string) => find(view.draw(), "pr-preview")!.handlers.on_key_down({ keystroke: k }, view.cx());
+
+		test("Space opens the quick view with the details the list read when the keyboard landed", async () => {
 			const vm = await keyboardVm();
+			expect(await until(() => Boolean(vm.mod.quick.get(url(1000))?.data))).toBe(true);
 			press(vm, "space");
-			expect(find(vm.draw(), "pr-menu-copy")).not.toBeNull();
-			press(vm, "down");
-			press(vm, "enter");
+			const { mod, kind, props } = host.overlays.at(-1);
+			expect([mod, kind, props.preview.url, props.details.changed]).toEqual(["t3-prs", "dialog", url(1000), 2]);
+			const view = quickView(props);
+			const tree = view.draw();
+			expect(find(tree, "pr-preview-text")!.src).toBe("Fixes the **thing**.");
+			expect(find(tree, "pr-file-1")).not.toBeNull();
+		});
+
+		test("the quick view reads the details itself when the list had none yet", async () => {
+			const view = quickView({ preview: { ...prFixture(1, 0).data.viewer.pullRequests.nodes[0], repo: "repo-0", url: url(1000), number: 1000 }, details: null });
+			view.start(0);
+			expect(await until(() => Boolean(find(view.draw(), "pr-preview-text")))).toBe(true);
+		});
+
+		test("in the quick view, an action's key closes it and runs the action; Enter opens the pull request", async () => {
+			const vm = await keyboardVm();
+			await until(() => Boolean(vm.mod.quick.get(url(1000))?.data));
+			press(vm, "space");
+			const { props } = host.overlays.at(-1);
+			const view = quickView(props);
+			viewKey(view, "d");
+			expect(host.closed).toContain("quick");
+			expect(ran("t3-prs.back")).toBe(true);
 			expect(ran(`t3-prs.draft:${url(1000)}`)).toBe(true);
-			expect(find(vm.draw(), "pr-menu")).toBeNull();
+			viewKey(quickView(props), "enter");
+			expect(ran(`t3-prs.open:${url(1000)}`)).toBe(true);
 		});
 
 		test("Move to Draft moves the row before gh answers, and back when gh fails", async () => {

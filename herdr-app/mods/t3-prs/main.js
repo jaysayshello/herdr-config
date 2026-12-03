@@ -6,12 +6,13 @@
 // (ctrl-d) goes back to the pane, and `t3-prs.left` (ctrl-a) from the leftmost pane comes back to
 // the row the list had.
 // In the list, the group headers are rows too. Up and Down move, Enter opens a pull request or
-// folds a header, `[` folds the group of the row, `]` opens it, `r` refreshes, Esc goes back. On an
-// open pull request, Space opens its menu at the row (Up, Down and Enter choose, Esc or Space
-// closes it), and each action has a key, also without the menu: `c` copies it for Slack, `d`
-// moves it to Ready or to Draft, `t` merges it (asks first), `f` asks for a fix agent, `x` closes
-// it (asks first). The foot of the list shows the keys of the row and what its tooltip says.
-// Right-click an open row for the same menu. Copy for Slack puts "[`repo`] title: url" on the
+// folds a header, `[` folds the group of the row, `]` opens it, `r` refreshes, Esc goes back. Space
+// opens a quick view of the row's pull request in the middle of the window: its title,
+// description and changed files (see preview). Each action on an open pull request has a key, in
+// the list and in the quick view: `c` copies it for Slack, `d` moves it to Ready or to Draft, `t`
+// merges it (asks first), `f` asks for a fix agent, `x` closes it (asks first). The foot of the
+// list shows the keys of the row and what its tooltip says.
+// Right-click an open row for a menu of the same actions. Copy for Slack puts "[`repo`] title: url" on the
 // clipboard, as the `slackpr` zsh function does. Ready and Draft (`gh pr ready`, `--undo`: only
 // the draft state changes) move the row at once, before gh answers. Close asks first; the confirm
 // dialog sends `t3-prs.close`. Fix writes the url to the request file of the orchestrator's PR
@@ -37,7 +38,7 @@
 // Headers fold their group on a click, a key or `t3-prs.fold:<ready|draft|merged>`; folds are kept.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Popup, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
 import { exec, theme, props, run, shared, spaces, focused, nextCommand, notify, openOverlay, closeOverlay } from "herdr";
 import { checkCodeOwners } from "./owners.js";
 import { fetchComments, summarize } from "./comments.js";
@@ -130,6 +131,15 @@ const CONTEXTS = `query($owner: String!, $name: String!, $number: Int!) { reposi
     nodes { ... on StatusContext { context state } } } } } } } } } }`;
 // What an Atlantis check depends on: a new head commit, a check that ends or a new merge state.
 const atlantisKey = (p) => JSON.stringify([p.head, p.ci, p.mergeState, p.decision]);
+// What the quick view shows that the poll does not read: one call when the keyboard lands on a row.
+const DETAILS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $number) { body additions deletions changedFiles files(first: 100) { nodes { path additions deletions } } } } }`;
+// { body, additions, deletions, changed, files } of a pull request, open or merged (from its url).
+async function fetchDetails(p) {
+  const [, , , owner, name] = p.url.split("/");
+  const pr = (await gql(DETAILS, { owner, name, number: p.number })).repository.pullRequest;
+  return { body: pr.body ?? "", additions: pr.additions, deletions: pr.deletions, changed: pr.changedFiles, files: pr.files.nodes };
+}
 // Merge methods in the order to use them, as `gh repo view --json` names them and `gh pr merge` takes them.
 const METHODS = [["squashMergeAllowed", "squash", "Squash merge"], ["mergeCommitAllowed", "merge", "Merge commit"], ["rebaseMergeAllowed", "rebase", "Rebase merge"]];
 
@@ -180,7 +190,7 @@ function askClose(p) {
 }
 
 // The actions on an open pull request, in menu order: [id, icon, label, key]. The right-click
-// menu, the Space menu and the keys of the list all use these.
+// menu, the quick view and the keys of the list all use these.
 function actions(p) {
   return [
     ["copy", "copy", "Copy for Slack", "c"],
@@ -201,24 +211,27 @@ function act(id, p) {
   else if (id === "close") askClose(p);
 }
 
-// The rows of a pull request's menu. `at` is the keyboard's row (-1: none); `prefix` keeps the ids
-// apart from the list's own ("ready" is also a header).
-function menuRows(t, p, at, prefix, choose) {
-  return actions(p).map(([id, icon, label, key], n) => h_flex()
-    .id(`${prefix}${id}`).h(30).px(8).gap(8).rounded(8).items_center().flex_none()
+// The rows of a pull request's right-click menu, each with its key.
+function menuRows(t, p, choose) {
+  return actions(p).map(([id, icon, label, key]) => h_flex()
+    .id(id).h(30).px(8).gap(8).rounded(8).items_center().flex_none()
     .text_color(id === "close" ? t.ansi1 : t.foreground)
-    .when(n === at, (el) => el.bg(t.selected))
     .hover((s) => s.bg(t.hover))
-    .on_click((_e, cx) => choose(id, cx))
+    .on_click(() => choose(id))
     .child(svg(`mods/t3-prs/${icon}.svg`).size(14).flex_none())
     .child(div().flex_1().child(label))
     .child(div().flex_none().text_size(11).text_color(t.dim).child(key)));
 }
 
+// The keys of a pull request's actions, as the foot of the list and the quick view name them.
+const actionKeys = (p) => actions(p).map(([id, , , key]) => `${key} ${id === "merge" && p.atlantis === "planned" ? "apply" : id}`);
+
 export default class PullRequests extends View {
   init(_props, cx) {
-    // The right-click menu is this mod as a popup: it only draws.
+    // The right-click menu is this mod as a popup: it only draws. The quick view is this mod as a
+    // dialog: it reads what it lacks and handles its keys.
     if (props()?.menu) return;
+    if (props()?.preview) return this.initPreview(cx);
     this.prs = JSON.parse(localStorage.getItem("prs") ?? "null");
     this.merged = JSON.parse(localStorage.getItem("merged") ?? "null");
     this.error = null;
@@ -248,7 +261,7 @@ export default class PullRequests extends View {
     // its index, so a row that goes (a closed pull request) leaves the cursor in its place. `back`
     // is the pane that had the keyboard before; `resume` is the pull request whose dialog (merge,
     // close) a key opened, so that the list takes the keyboard back when the dialog confirms.
-    // `menuFor` is the pull request whose Space menu is open, `menuAt` the menu's keyboard row.
+    // `quick` keeps the quick view's reads (see details).
     // `last` is the row the keyboard left the list from, for Ctrl+a.
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
@@ -257,8 +270,7 @@ export default class PullRequests extends View {
     this.last = null;
     this.back = null;
     this.resume = null;
-    this.menuFor = null;
-    this.menuAt = 0;
+    this.quick = new Map();
     cx.spawn(async (cx) => {
       for (;;) {
         // One poll that throws must not end the loop: the list would then stay as it is until Herdr
@@ -282,6 +294,11 @@ export default class PullRequests extends View {
         else if (c === "right") this.right();
         else if (c === "left") alone(this.left(cx));
         else if (c === "jump") this.jump();
+        // From the quick view: open its pull request, and give the keyboard back to the list.
+        else if (c.startsWith("open:")) this.open(c.slice(5));
+        else if (c === "back") {
+          if (this.cursor != null) this.handle.focus();
+        }
         else if (c === "refresh") alone(this.load(cx, true));
         else if (c.startsWith("close:")) {
           this.comeBack(c.slice(6));
@@ -346,8 +363,8 @@ export default class PullRequests extends View {
   move(list, i) {
     this.cursor = list[i].key;
     this.index = i;
-    this.menuFor = null;
     this.scroll.scroll_to_item(i);
+    if (list[i].pr) this.details(list[i].pr).catch(() => {});
   }
 
   // Keeps the keyboard's row in view after it moved to another group.
@@ -405,7 +422,6 @@ export default class PullRequests extends View {
     this.last = this.cursor;
     this.cursor = null;
     this.resume = null;
-    this.menuFor = null;
     if (this.back) run("pane.focus", { pane: this.back });
     this.back = null;
   }
@@ -440,7 +456,6 @@ export default class PullRequests extends View {
   // A key while the list holds the keyboard. False when it is not a key of the list, so that it
   // goes on to Herdr's own keys.
   key(k) {
-    if (this.menuFor != null) return this.menuKey(k);
     const { list, i } = this.spot();
     const e = list[i];
     if (k === "down") this.down();
@@ -458,11 +473,8 @@ export default class PullRequests extends View {
       }
     }
     else if (k === "enter") this.open(e.pr.url);
+    else if (k === "space") this.preview(e.pr, e.group === "merged");
     else if (!e.pr || e.group === "merged") return false;
-    else if (k === "space") {
-      this.menuFor = e.pr.url;
-      this.menuAt = 0;
-    }
     else if (k === "t" && !mergeReady(e.pr)) {
       notify({ title: "Not ready to merge", body: `${e.pr.repo} #${e.pr.number}: ${blocker(e.pr)}.`, level: "info" });
     }
@@ -474,33 +486,78 @@ export default class PullRequests extends View {
     return true;
   }
 
-  // A key while the Space menu is open: Up and Down choose, Enter or an item's key runs it, Esc or
-  // Space closes the menu.
-  menuKey(k) {
-    const p = (this.prs ?? []).find((q) => q.url === this.menuFor);
-    if (!p) {
-      this.menuFor = null;
-      return false;
-    }
-    const items = actions(p);
-    const at = Math.min(this.menuAt, items.length - 1);
-    if (k === "down") this.menuAt = (at + 1) % items.length;
-    else if (k === "up") this.menuAt = (at + items.length - 1) % items.length;
-    else if (k === "escape" || k === "space") this.menuFor = null;
-    else if (k === "enter") this.pick(items[at][0], p);
-    else {
-      const a = items.find((x) => x[3] === k);
-      if (!a) return false;
-      this.pick(a[0], p);
-    }
-    return true;
-  }
-
-  // An action on the keyboard's pull request, from its key or the Space menu.
+  // An action on the keyboard's pull request, from its key.
   pick(id, p) {
-    this.menuFor = null;
     if (id === "merge" || id === "close") this.resume = p.url;
     act(id, p);
+  }
+
+  // The quick view's details of a pull request, read once per updatedAt (merge time for a merged
+  // one) and shared by the asks that come while the read runs. The list reads them when the
+  // keyboard lands on a row, so that Space shows them at once.
+  details(p) {
+    const key = p.updated ?? p.mergedAt;
+    const had = this.quick.get(p.url);
+    if (had && had.key === key) return had.job;
+    const entry = { key, data: null, job: null };
+    entry.job = fetchDetails(p).then((data) => (entry.data = data));
+    entry.job.catch(() => this.quick.get(p.url) === entry && this.quick.delete(p.url));
+    this.quick.set(p.url, entry);
+    return entry.job;
+  }
+
+  // Space: the quick view of a pull request, a dialog in the middle of the window. It gets the
+  // details the list already read, and reads them itself when they have not come yet.
+  preview(p, merged) {
+    openOverlay({
+      mod: "t3-prs", kind: "dialog", width: 0.6, height: 0.75,
+      props: { preview: { ...p, merged }, details: this.quick.get(p.url)?.data ?? null },
+    });
+  }
+
+  // The quick view (props().preview): it takes the keyboard, and reads the details when the list
+  // had none yet.
+  initPreview(cx) {
+    this.p = props().preview;
+    this.data = props().details;
+    this.err = null;
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    if (this.data) return;
+    cx.spawn(async (cx) => {
+      try {
+        this.data = await fetchDetails(this.p);
+      } catch (e) {
+        this.err = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  // The quick view's keys: Esc or Space closes it, Enter opens the pull request, and an action's
+  // key closes it and runs the action. Closing gives the keyboard back to the list.
+  previewKey(k) {
+    const p = this.p;
+    const shut = () => {
+      closeOverlay(props().overlay);
+      run("t3-prs.back");
+    };
+    if (k === "escape" || k === "space") shut();
+    else if (k === "enter") {
+      shut();
+      run(`t3-prs.open:${p.url}`);
+    }
+    else if (p.merged) return false;
+    else if (k === "t" && !mergeReady(p)) {
+      notify({ title: "Not ready to merge", body: `${p.repo} #${p.number}: ${blocker(p)}.`, level: "info" });
+    }
+    else {
+      const a = actions(p).find((x) => x[3] === k);
+      if (!a) return false;
+      shut();
+      act(a[0], p);
+    }
+    return true;
   }
 
   async close(url, cx) {
@@ -935,10 +992,7 @@ export default class PullRequests extends View {
   // Under the list while it holds the keyboard: what the row's tooltip says, then the row's keys.
   foot(t, e) {
     const pr = e.pr && e.group !== "merged" ? e.pr : null;
-    const word = { merge: pr?.atlantis === "planned" ? "apply" : "merge" };
-    const keys = this.menuFor != null ? ["Up and Down choose", "Enter run", "Esc close"]
-      : !e.pr ? ["r refresh"]
-      : ["Enter open", ...(pr ? actions(pr).map(([id, , , key]) => `${key} ${word[id] ?? id}`) : []), "r refresh"];
+    const keys = !e.pr ? ["r refresh"] : ["Enter open", "Space view", ...(pr ? actionKeys(pr) : []), "r refresh"];
     return v_flex().id("prs-keys").flex_none().px(16).py(6).gap(2).border_t(1).border_color(t.border).text_size(11)
       .children((pr ? this.about(pr).lines.slice(1) : []).map((line) => div().text_color(t.muted).child(line)))
       .child(div().text_color(t.dim).child(keys.join("  ·  ")));
@@ -947,33 +1001,54 @@ export default class PullRequests extends View {
   // The right-click menu of one pull request (props().menu). Each item shows its key in the list.
   menu(t, p) {
     return v_flex().w_full().p(4).bg(t.popover).text_size(13)
-      .children(menuRows(t, p, -1, "", (id) => {
+      .children(menuRows(t, p, (id) => {
         closeOverlay(props().overlay);
         act(id, p);
       }));
   }
 
-  // The Space menu: the right-click menu's items, under the keyboard's row, drawn above the list.
-  // The keyboard stays with the list (see menuKey).
-  withMenu(t, p, row) {
-    const at = Math.min(this.menuAt, actions(p).length - 1);
-    return Popup.new("pr-menu", row).w_full().anchor("top_left")
-      .content(v_flex().id("pr-menu-panel").w(240).mt(4).p(4).rounded(10).bg(t.popover).border_1().border_color(t.border).text_size(13)
-        .children(menuRows(t, p, at, "pr-menu-", (id, cx) => {
-          this.pick(id, p);
-          cx.notify();
-        })));
+  // The quick view (props().preview): title, state and size, then the description and the files.
+  quickView(t) {
+    const p = this.p;
+    const d = this.data;
+    const state = p.merged ? `Merged ${mergedAt(p.mergedAt)} ET` : p.draft ? "Draft" : "Ready";
+    const size = d ? `${d.changed} ${d.changed === 1 ? "file" : "files"}  ·  +${d.additions}  −${d.deletions}`
+      : this.err ? `Could not load the details: ${this.err}` : "Loading…";
+    const keys = ["Enter open", ...(p.merged ? [] : actionKeys(p)), "Esc close"];
+    return v_flex()
+      .id("pr-preview")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (!this.previewKey(e.keystroke)) return;
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .size_full().min_h(0).p(18).gap(12).bg(t.popover).text_size(13)
+      .child(v_flex().flex_none().gap(4)
+        .child(div().text_size(12).text_color(t.dim).child(`${p.repo} #${p.number}  ·  ${state}`))
+        .child(div().text_size(16).font_semibold().text_color(t.foreground).child(p.title))
+        .child(div().text_size(12).text_color(this.err ? t.ansi1 : t.muted).child(size)))
+      .child(v_flex().id("pr-preview-body").flex_1().min_h(0).gap(12).overflow_y_scrollbar()
+        .when(Boolean(d), (el) => el
+          .child(d.body.trim() ? TextView.markdown("pr-preview-text", d.body).selectable(true) : div().text_color(t.dim).child("No description."))
+          .child(div().pt(4).text_size(12).font_medium().text_color(t.muted).child(`Files changed (${d.changed})`))
+          .child(v_flex().gap(2).children(d.files.map((f, n) => h_flex().id(`pr-file-${n}`).gap(8).text_size(12)
+            .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.path))
+            .child(div().flex_none().text_color(t.ansi2).child(`+${f.additions}`))
+            .child(div().flex_none().text_color(t.ansi1).child(`−${f.deletions}`)))))
+          .when(d.changed > d.files.length, (el) => el.child(div().text_size(12).text_color(t.dim).child(`and ${d.changed - d.files.length} more`)))))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(keys.join("  ·  ")));
   }
 
   render(cx) {
     const t = theme();
     if (props()?.menu) return this.menu(t, props().menu);
+    if (props()?.preview) return this.quickView(t);
     const prs = this.prs ?? [];
     const active = this.active();
     const { list, i } = active ? this.spot() : { list: this.entries(), i: -1 };
     const rows = list.map((e, n) => !e.pr ? this.header(t, e.group, e.label, e.count, n === 0)
       : e.group === "merged" ? this.mergedRow(t, e.pr)
-      : n === i && this.menuFor === e.pr.url ? this.withMenu(t, e.pr, this.row(t, e.pr))
       : this.row(t, e.pr));
     const note = this.error ? `Could not load pull requests: ${this.error}`
       : this.prs == null ? "Loading pull requests…"
