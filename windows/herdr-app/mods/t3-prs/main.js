@@ -32,6 +32,11 @@
 // Comments: a speech bubble with the count of comments people (not bots) left (comments.js).
 // Blue when some came after your last comment and after you last opened the PR from this list;
 // dim when you saw them all. Opening the PR (click or Enter) marks them seen.
+// Merged: your last 20 merged pull requests (not closed ones) across the accounts, newest merge
+// first, with the merge time in Eastern time. The same query as the open ones fetches them, so a
+// poll stays one call per account.
+// Pull requests in archived repos do not show: GitHub permits no change to them, not even a close.
+// Headers fold their group on a click, a key or `t3-prs.fold:<ready|draft|merged>`; folds are kept.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
@@ -71,18 +76,22 @@ function encodePs(script) {
 // it owns (`user:<you>`; an organization's IP allow list can refuse this machine). Each other
 // account (a work account, say): its pull requests in any repo it can see, organizations too.
 // The accounts come from `gh auth status`, so no account names live in this public repo.
-const QUERY = `query($q: String!) { search(query: $q, type: ISSUE, first: 50) {
+const QUERY = `query($q: String!, $m: String!) { search(query: $q, type: ISSUE, first: 50) {
   nodes { ... on PullRequest { number title isDraft url headRefOid baseRefName reviewDecision mergeable mergeStateStatus updatedAt author { login } repository { name nameWithOwner }
     latestReviews(first: 20) { nodes { state author { login } } }
-    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }`;
+    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }
+  merged: search(query: $m, type: ISSUE, first: 20) {
+    nodes { ... on PullRequest { number title url mergedAt repository { name } } } } }`;
 let LOGIN = null;
 async function accounts() {
   LOGIN ??= (await gql("{ viewer { login } }")).viewer.login;
   const r = await gh(["auth", "status", "--hostname", "github.com"]);
   const others = [...`${r.stdout}\n${r.stderr}`.matchAll(/account ([A-Za-z0-9-]+)/g)].map((m) => m[1]).filter((a) => a !== LOGIN);
   return [
-    { account: null, q: `is:pr is:open archived:false author:${LOGIN} user:${LOGIN} sort:updated-desc` },
-    ...[...new Set(others)].map((a) => ({ account: a, q: `is:pr is:open archived:false author:${a} sort:updated-desc` })),
+    { account: null, q: `is:pr is:open archived:false author:${LOGIN} user:${LOGIN} sort:updated-desc`,
+      m: `is:pr is:merged archived:false author:${LOGIN} user:${LOGIN} sort:updated-desc` },
+    ...[...new Set(others)].map((a) => ({ account: a, q: `is:pr is:open archived:false author:${a} sort:updated-desc`,
+      m: `is:pr is:merged archived:false author:${a} sort:updated-desc` })),
   ];
 }
 
@@ -93,6 +102,41 @@ async function gql(query, vars = {}, account = null) {
   const r = await gh(args, account);
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited with ${r.code}`);
   return JSON.parse(r.stdout).data;
+}
+
+// The follow-up reads after a poll (comments, code owner checks) run this many at a time.
+const AT_ONCE = 4;
+
+// Runs at most `n` jobs (async functions) at once; the rest wait in line, first come first served.
+// Returns a function that queues one job and resolves or rejects as that job does.
+function limiter(n) {
+  let busy = 0;
+  const line = [];
+  const next = () => {
+    if (busy >= n || !line.length) return;
+    const [job, ok, fail] = line.shift();
+    busy++;
+    job().then(ok, fail).finally(() => {
+      busy--;
+      next();
+    });
+  };
+  return (job) => new Promise((ok, fail) => {
+    line.push([job, ok, fail]);
+    next();
+  });
+}
+
+// `gql`, except that a read already on its way (the same query, values and account) is shared,
+// not asked again: two code owner checks that run at once and need the same team then make one
+// gh call, as they did one after another (the second found the team in owners.js's cache).
+function sharedReads(gql) {
+  const going = new Map();
+  return (query, vars = {}, account = null) => {
+    const key = JSON.stringify([query, vars, account]);
+    if (!going.has(key)) going.set(key, gql(query, vars, account).finally(() => going.delete(key)));
+    return going.get(key);
+  };
 }
 
 // statusCheckRollup.state: SUCCESS, FAILURE, ERROR, PENDING, EXPECTED, or none (no checks).
@@ -134,12 +178,35 @@ const atlantisKey = (p) => JSON.stringify([p.head, p.ci, p.mergeState, p.decisio
 // What the quick view shows that the poll does not read: one call when the keyboard lands on a row.
 const DETAILS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   pullRequest(number: $number) { body additions deletions changedFiles files(first: 100) { nodes { path additions deletions } } } } }`;
-// { body, additions, deletions, changed, files } of a pull request, read as its own account.
+// { body, additions, deletions, changed, files } of a pull request, open or merged, read as its own
+// account.
 async function fetchDetails(p) {
   const [, , , owner, name] = p.url.split("/");
   const pr = (await gql(DETAILS, { owner, name, number: p.number }, p.account)).repository.pullRequest;
   return { body: pr.body ?? "", additions: pr.additions, deletions: pr.deletions, changed: pr.changedFiles, files: pr.files.nodes };
 }
+
+// Mods have no Intl, and Date only knows the computer's own zone: work out US Eastern by hand.
+// Daylight time runs from the second Sunday of March, 2 AM (07:00 UTC), to the first Sunday of
+// November, 2 AM (06:00 UTC). Returns a Date whose UTC fields read as Eastern wall time.
+function eastern(ms) {
+  const y = new Date(ms).getUTCFullYear();
+  const sunday = (month, n) => 1 + ((7 - new Date(Date.UTC(y, month, 1)).getUTCDay()) % 7) + 7 * (n - 1);
+  const daylight = ms >= Date.UTC(y, 2, sunday(2, 2), 7) && ms < Date.UTC(y, 10, sunday(10, 1), 6);
+  return new Date(ms - (daylight ? 4 : 5) * 3600_000);
+}
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// "2:18 PM" for a merge today (Eastern), else "Nov 10, 2:18 PM".
+function mergedAt(iso, now = Date.now()) {
+  const d = eastern(Date.parse(iso));
+  const today = eastern(now);
+  const h = d.getUTCHours();
+  const time = `${h % 12 || 12}:${String(d.getUTCMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+  const same = d.getUTCFullYear() === today.getUTCFullYear() && d.getUTCMonth() === today.getUTCMonth() && d.getUTCDate() === today.getUTCDate();
+  return same ? time : `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${time}`;
+}
+
 // Merge methods in the order to use them, as `gh repo view --json` names them and `gh pr merge` takes them.
 const METHODS = [["squashMergeAllowed", "squash", "Squash merge"], ["mergeCommitAllowed", "merge", "Merge commit"], ["rebaseMergeAllowed", "rebase", "Rebase merge"]];
 
@@ -213,6 +280,7 @@ export default class PullRequests extends View {
     if (props()?.menu) return;
     if (props()?.preview) return this.initPreview(cx);
     this.prs = JSON.parse(localStorage.getItem("prs") ?? "null");
+    this.merged = JSON.parse(localStorage.getItem("merged") ?? "null");
     this.error = null;
     // The poll that runs, and whether a load asked for another one while it ran (see load).
     this.running = null;
@@ -229,6 +297,12 @@ export default class PullRequests extends View {
     this.methods = new Map();
     // url -> { key, list } of people's comments (see checkComments); url -> ISO time of the last open.
     this.comments = new Map();
+    // The follow-up reads of each poll: at most AT_ONCE at a time, shared when the same, and the
+    // names ("comments <url>", "approval <url>") of the ones queued or running, so a refresh in
+    // the middle of a poll never starts a second one for the same pull request.
+    this.slot = limiter(AT_ONCE);
+    this.read = sharedReads(gql);
+    this.checking = new Set();
     this.seen = JSON.parse(localStorage.getItem("seen") ?? "{}");
     // The keyboard row: the key of an entry (see entries()) while this list holds the keyboard, and
     // its index, so a row that goes (a closed pull request) leaves the cursor in its place. `back`
@@ -297,6 +371,7 @@ export default class PullRequests extends View {
     return [
       { id: "ready", label: "Ready", members: prs.filter((p) => !p.draft) },
       { id: "draft", label: "Draft", members: prs.filter((p) => p.draft) },
+      { id: "merged", label: "Merged", members: this.merged ?? [] },
     ].filter((g) => g.members.length);
   }
 
@@ -445,8 +520,8 @@ export default class PullRequests extends View {
       }
     }
     else if (k === "enter") this.open(e.pr.url);
-    else if (!e.pr) return false;
-    else if (k === "space") this.preview(e.pr);
+    else if (k === "space") this.preview(e.pr, e.group === "merged");
+    else if (!e.pr || e.group === "merged") return false;
     else if (k === "t" && !mergeReady(e.pr)) {
       notify({ title: "Not ready to merge", body: `${e.pr.repo} #${e.pr.number}: ${blocker(e.pr)}.`, level: "info" });
     }
@@ -464,13 +539,14 @@ export default class PullRequests extends View {
     act(id, p);
   }
 
-  // The quick view's details of a pull request, read once per updatedAt and shared by the asks
-  // that come while the read runs. The list reads them when the keyboard lands on a row, so that
-  // Space shows them at once.
+  // The quick view's details of a pull request, read once per updatedAt (merge time for a merged
+  // one) and shared by the asks that come while the read runs. The list reads them when the
+  // keyboard lands on a row, so that Space shows them at once.
   details(p) {
+    const key = p.updated ?? p.mergedAt;
     const had = this.quick.get(p.url);
-    if (had && had.key === p.updated) return had.job;
-    const entry = { key: p.updated, data: null, job: null };
+    if (had && had.key === key) return had.job;
+    const entry = { key, data: null, job: null };
     entry.job = fetchDetails(p).then((data) => (entry.data = data));
     entry.job.catch(() => this.quick.get(p.url) === entry && this.quick.delete(p.url));
     this.quick.set(p.url, entry);
@@ -479,10 +555,10 @@ export default class PullRequests extends View {
 
   // Space: the quick view of a pull request, a dialog in the middle of the window. It gets the
   // details the list already read, and reads them itself when they have not come yet.
-  preview(p) {
+  preview(p, merged) {
     openOverlay({
       mod: "t3-prs", kind: "dialog", width: 0.6, height: 0.75,
-      props: { preview: p, details: this.quick.get(p.url)?.data ?? null },
+      props: { preview: { ...p, merged }, details: this.quick.get(p.url)?.data ?? null },
     });
   }
 
@@ -518,6 +594,7 @@ export default class PullRequests extends View {
       shut();
       run(`t3-prs.open:${p.url}`);
     }
+    else if (p.merged) return false;
     else if (k === "t" && !mergeReady(p)) {
       notify({ title: "Not ready to merge", body: `${p.repo} #${p.number}: ${blocker(p)}.`, level: "info" });
     }
@@ -664,26 +741,31 @@ export default class PullRequests extends View {
       }
     })();
     await job;
-    if (this.prs) await this.checkApprovals(cx);
-    if (this.prs) await this.checkComments(cx);
-    if (this.prs) await this.checkAtlantis(cx);
+    // All kinds share AT_ONCE slots; the code owner checks go in line first, as they ran first.
+    if (this.prs) await Promise.all([this.checkApprovals(cx), this.checkComments(cx), this.checkAtlantis(cx)]);
   }
 
   // A poll redraws only when something changed, so the CI spinners keep turning undisturbed.
   // Only a click on refresh turns the refresh icon.
   async fetch(cx) {
-    const before = JSON.stringify([this.prs, this.error]);
+    const before = JSON.stringify([this.prs, this.merged, this.error]);
     try {
       const found = new Map();
+      const merged = new Map();
       const failed = [];
-      for (const { account, q } of await accounts()) {
+      for (const { account, q, m } of await accounts()) {
         try {
-          const data = await gql(QUERY, { q }, account);
+          const data = await gql(QUERY, { q, m }, account);
           for (const p of data.search.nodes.filter((p) => p?.url)) found.set(p.url, { ...p, account });
+          for (const p of data.merged.nodes.filter((p) => p?.url)) merged.set(p.url, { ...p, account });
         } catch (e) {
           failed.push(`${account ?? LOGIN}: ${String(e.message ?? e)}`);
         }
       }
+      this.merged = [...merged.values()]
+        .map((p) => ({ number: p.number, title: p.title, url: p.url, repo: p.repository.name, mergedAt: p.mergedAt, account: p.account }))
+        .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt))
+        .slice(0, 20);
       // One list across the accounts, most recently updated first, as each search sorts.
       this.prs = [...found.values()].sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : -1)).map((p) => {
         const pr = {
@@ -712,33 +794,51 @@ export default class PullRequests extends View {
     } catch (e) {
       this.error = String(e.message ?? e);
     }
-    const changed = JSON.stringify([this.prs, this.error]) !== before;
-    if (changed && !this.error) localStorage.setItem("prs", JSON.stringify(this.prs));
+    const changed = JSON.stringify([this.prs, this.merged, this.error]) !== before;
+    if (changed && !this.error) {
+      localStorage.setItem("prs", JSON.stringify(this.prs));
+      localStorage.setItem("merged", JSON.stringify(this.merged));
+    }
     if (changed || this.manual) {
       this.manual = false;
       cx.notify();
     }
   }
 
+  // Runs `job` in a follow-up slot, unless the job of that name is already queued or running.
+  async once(name, job) {
+    if (this.checking.has(name)) return;
+    this.checking.add(name);
+    try {
+      await this.slot(job);
+    } finally {
+      this.checking.delete(name);
+    }
+  }
+
   // Reads a pull request's comments again only when GitHub's updatedAt for it changed.
   async checkComments(cx) {
     let changed = false;
-    for (const p of this.prs ?? []) {
-      if (this.comments.get(p.url)?.key === p.updated) continue;
-      try {
-        this.comments.set(p.url, { key: p.updated, list: await fetchComments((q, v) => gql(q, v, p.account), p.fullRepo, p.number, p.author) });
-        changed = true;
-      } catch (e) {
-        // Keep the last list; the next change of updatedAt tries again.
-      }
-    }
+    await Promise.all((this.prs ?? []).map((p) => {
+      if (this.comments.get(p.url)?.key === p.updated) return null;
+      return this.once(`comments ${p.url}`, async () => {
+        try {
+          this.comments.set(p.url, { key: p.updated, list: await fetchComments((q, v) => this.read(q, v, p.account), p.fullRepo, p.number, p.author) });
+          changed = true;
+        } catch (e) {
+          // Keep the last list; the next change of updatedAt tries again.
+        }
+      });
+    }));
     if (changed) cx.notify();
   }
 
-  // Opening a pull request from this list marks its comments seen.
+  // Opening an open pull request from this list marks its comments seen.
   open(url) {
-    this.seen[url] = new Date().toISOString();
-    localStorage.setItem("seen", JSON.stringify(this.seen));
+    if ((this.prs ?? []).some((p) => p.url === url)) {
+      this.seen[url] = new Date().toISOString();
+      localStorage.setItem("seen", JSON.stringify(this.seen));
+    }
     // Windows: the default browser (macOS used `open`).
     exec("rundll32", ["url.dll,FileProtocolHandler", url]).catch(() => null);
   }
@@ -757,20 +857,22 @@ export default class PullRequests extends View {
   // commit, base, reviews or review decision changed (owners.js keeps team members 30 minutes).
   async checkApprovals(cx) {
     let changed = false;
-    for (const p of this.prs ?? []) {
+    await Promise.all((this.prs ?? []).map((p) => {
       const approvers = (p.reviews ?? []).filter((v) => v.state === "APPROVED" && v.login !== p.author);
-      if (!approvers.length) continue;
+      if (!approvers.length) return null;
       const key = JSON.stringify([p.head, p.base, p.decision, p.reviews]);
-      if (this.approvals.get(p.url)?.key === key) continue;
-      let result;
-      try {
-        result = await checkCodeOwners((q, v) => gql(q, v, p.account), { repo: p.fullRepo, number: p.number, base: p.base, author: p.author, reviews: p.reviews });
-      } catch (e) {
-        result = { error: String(e.message ?? e) };
-      }
-      this.approvals.set(p.url, { key, result });
-      changed = true;
-    }
+      if (this.approvals.get(p.url)?.key === key) return null;
+      return this.once(`approval ${p.url}`, async () => {
+        let result;
+        try {
+          result = await checkCodeOwners((q, v) => this.read(q, v, p.account), { repo: p.fullRepo, number: p.number, base: p.base, author: p.author, reviews: p.reviews });
+        } catch (e) {
+          result = { error: String(e.message ?? e) };
+        }
+        this.approvals.set(p.url, { key, result });
+        changed = true;
+      });
+    }));
     if (changed) cx.notify();
   }
 
@@ -778,7 +880,7 @@ export default class PullRequests extends View {
   // "none" (no Atlantis on the head commit), read from GitHub now.
   async atlantisOf(p) {
     const [owner, name] = p.fullRepo.split("/");
-    const data = await gql(CONTEXTS, { owner, name, number: p.number }, p.account);
+    const data = await this.read(CONTEXTS, { owner, name, number: p.number }, p.account);
     const nodes = data.repository.pullRequest.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
     const plan = nodes.find((n) => n.context === "atlantis/plan");
     const state = !plan ? "none" : plan.state === "SUCCESS" ? "planned" : "unplanned";
@@ -791,15 +893,17 @@ export default class PullRequests extends View {
   // pull request that may merge already is checked when it merges (askMerge).
   async checkAtlantis(cx) {
     const found = new Map();
-    for (const p of this.prs ?? []) {
-      if (p.draft || p.decision === "REVIEW_REQUIRED" || p.decision === "CHANGES_REQUESTED" || p.mergeable !== "MERGEABLE" || MERGE_STATES[p.mergeState]) continue;
-      if (this.atlantis.get(p.url)?.key === atlantisKey(p)) continue;
-      try {
-        found.set(p.url, await this.atlantisOf(p));
-      } catch (e) {
-        // Not known: the row offers what the merge state allows, and the merge checks again.
-      }
-    }
+    await Promise.all((this.prs ?? []).map((p) => {
+      if (p.draft || p.decision === "REVIEW_REQUIRED" || p.decision === "CHANGES_REQUESTED" || p.mergeable !== "MERGEABLE" || MERGE_STATES[p.mergeState]) return null;
+      if (this.atlantis.get(p.url)?.key === atlantisKey(p)) return null;
+      return this.once(`atlantis ${p.url}`, async () => {
+        try {
+          found.set(p.url, await this.atlantisOf(p));
+        } catch (e) {
+          // Not known: the row offers what the merge state allows, and the merge checks again.
+        }
+      });
+    }));
     if (!found.size) return;
     this.prs = this.prs.map((p) => (found.has(p.url) && atlantisKey(p) === this.atlantis.get(p.url)?.key ? { ...p, atlantis: found.get(p.url) } : p));
     cx.notify();
@@ -844,6 +948,33 @@ export default class PullRequests extends View {
     const talk = this.talk(p);
     const lines = [`${p.repo} #${p.number}: ${p.title}`, ready ? "Ready to merge" : null, review?.text, talk?.text].filter(Boolean);
     return { review, ready, talk, lines };
+  }
+
+  // A merged pull request: read only, so no right-click menu.
+  mergedRow(t, p) {
+    const on = this.active() && this.cursor === p.url;
+    const when = mergedAt(p.mergedAt);
+    return h_flex()
+      .id(`merged-${p.repo}-${p.number}`)
+      .w_full().min_w(0)
+      .px(8)
+      .h(30)
+      .flex_none()
+      .rounded(8)
+      .items_center()
+      .gap(8)
+      .role("button").accessibility_label(`${p.repo} #${p.number} ${p.title}, merged ${when}`)
+      .tooltip(`${p.repo} #${p.number}: ${p.title}\nMerged ${when} ET`)
+      .border(1).border_color("#00000000")
+      .when(on, (el) => el.bg(t.accent + "8c").border_color(t.accent))
+      .when(!on, (el) => el.hover((s) => s.bg(t.foreground + "40").border_color(t.foreground + "59")))
+      .on_click((_e, cx) => { this.open(p.url); cx.notify(); })
+      .child(h_flex().size(18).flex_none().items_center().justify_center().accessibility_label("Merged")
+        .child(svg("mods/t3-prs/pr-merged.svg").size(13).text_color(t.ansi5)))
+      .child(div().flex_none().text_color(on ? t.muted : t.dim).child(`#${p.number}`))
+      .child(div().min_w(0).truncate().text_color(t.muted).child(p.title))
+      .child(div().flex_1().flex_shrink(1000).min_w(0).truncate().text_size(12).text_color(t.dim).child(p.repo))
+      .child(div().flex_none().text_size(12).text_color(t.dim).child(when));
   }
 
   row(t, p) {
@@ -921,8 +1052,8 @@ export default class PullRequests extends View {
 
   // Under the list while it holds the keyboard: what the row's tooltip says, then the row's keys.
   foot(t, e) {
-    const pr = e.pr ?? null;
-    const keys = !pr ? ["r refresh"] : ["Enter open", "Space view", ...actionKeys(pr), "r refresh"];
+    const pr = e.pr && e.group !== "merged" ? e.pr : null;
+    const keys = !e.pr ? ["r refresh"] : ["Enter open", "Space view", ...(pr ? actionKeys(pr) : []), "r refresh"];
     return v_flex().id("prs-keys").flex_none().px(16).py(6).gap(2).border_t(1).border_color(t.border).text_size(11)
       .children((pr ? this.about(pr).lines.slice(1) : []).map((line) => div().text_color(t.muted).child(line)))
       .child(div().text_color(t.dim).child(keys.join("  ·  ")));
@@ -943,7 +1074,8 @@ export default class PullRequests extends View {
     const d = this.data;
     const size = d ? `${d.changed} ${d.changed === 1 ? "file" : "files"}  ·  +${d.additions}  −${d.deletions}`
       : this.err ? `Could not load the details: ${this.err}` : "Loading…";
-    const keys = ["Enter open", ...actionKeys(p), "Esc close"];
+    const state = p.merged ? `Merged ${mergedAt(p.mergedAt)} ET` : p.draft ? "Draft" : "Ready";
+    const keys = ["Enter open", ...(p.merged ? [] : actionKeys(p)), "Esc close"];
     return v_flex()
       .id("pr-preview")
       .track_focus(this.handle)
@@ -954,7 +1086,7 @@ export default class PullRequests extends View {
       })
       .size_full().min_h(0).p(18).gap(12).bg(t.popover).text_size(13)
       .child(v_flex().flex_none().gap(4)
-        .child(div().text_size(12).text_color(t.dim).child(`${p.repo} #${p.number}  ·  ${p.draft ? "Draft" : "Ready"}`))
+        .child(div().text_size(12).text_color(t.dim).child(`${p.repo} #${p.number}  ·  ${state}`))
         .child(div().text_size(16).font_semibold().text_color(t.foreground).child(p.title))
         .child(div().text_size(12).text_color(this.err ? t.ansi1 : t.muted).child(size)))
       .child(v_flex().id("pr-preview-body").flex_1().min_h(0).gap(12).overflow_y_scrollbar()
@@ -977,6 +1109,7 @@ export default class PullRequests extends View {
     const active = this.active();
     const { list, i } = active ? this.spot() : { list: this.entries(), i: -1 };
     const rows = list.map((e, n) => !e.pr ? this.header(t, e.group, e.label, e.count, n === 0)
+      : e.group === "merged" ? this.mergedRow(t, e.pr)
       : this.row(t, e.pr));
     const note = this.error ? `Could not load pull requests: ${this.error}`
       : this.prs == null ? "Loading pull requests…"
