@@ -8,6 +8,9 @@
 // pull requests, also one that never was a draft: the panel adds its link to REQUESTS, which this
 // takes when the file changes and at each poll (the first poll of a session takes the requests
 // that came before it). A request that gets no agent gets a <herdr-pr-autofix> error message.
+// A requested agent also resolves merge conflicts with the base branch and fixes other bots'
+// review comments. In a repo of your own account (its owner is the gh user, not an organization)
+// there is no Compass and no Semgrep: that agent only resolves conflicts and fixes bot comments.
 // Guards: one agent per pull request and head commit (STATE), except on request, and none while
 // the pull request's pane is still open, so a push by the agent never starts a second one; a
 // session's first poll only records the drafts, unless DRAFTS has those of a poll in the last
@@ -90,28 +93,55 @@ interface Where {
 	clone: string;
 }
 
-// asked: the user asked for the agent in the Pull requests panel. Its agent also fixes the review
-// comments of other bots, in an extra step after Semgrep.
-function task(p: OpenPr, w: Where, asked = false): string {
+// asked: the user asked for the agent in the Pull requests panel. Its agent also resolves merge
+// conflicts with the base branch and fixes the review comments of other bots.
+// personal: the repo belongs to the gh user's own account, not to an organization. It has no
+// Compass and no Semgrep, so the agent does not wait for them.
+function task(p: OpenPr, w: Where, asked = false, personal = false): string {
 	const repo = p.repository.nameWithOwner;
 	const head = p.headRefOid.slice(0, 7);
 	const why = asked ? `The user asked for a fix of its findings at head commit ${head}.` : `It just moved from draft to ready at head commit ${head}.`;
+	const rules = "real fixes only, a guard test for each fix, the ledger, no replies to bot comments, `git push --force-with-lease`, and resolve each fixed thread";
+	const clone = `Work only in your own clone of ${repo} at ${w.clone}, on branch ${p.headRefName}. No other agent and no person uses it. Do not change any other clone of the repo. Keep your other files (scripts, notes, diffs) in ${w.dir}, outside the clone. That folder is deleted when your pane closes.`;
+	const conflicts = "Merge conflicts: read `gh pr view --json mergeable,mergeStateStatus,baseRefName`. When `mergeable` is `CONFLICTING` (or `mergeStateStatus` is `DIRTY`), do this first: `git fetch origin <base>`, then `git merge origin/<base>` into the branch, resolve each conflict so that both sides' changes stay, run the project's tests, commit the merge and push it with a plain `git push` (a merge commit needs no force push). Do not rebase. A conflict that needs a choice only the user can make: leave the branch as it was and list the conflicted files in the `🤖 Not fixed:` comment. GitHub can show `UNKNOWN` for a few seconds after a push: read it again then.";
+	const bots = `Other bots: also address the review comments that other tools (bots) left on the head commit. Fix them with the same rules as ${personal ? "the fix skill" : "Compass and Semgrep"}: ${rules}.`;
+	const unfixed = "A finding you cannot fix (it is wrong, out of scope, or needs the user), and every finding left at a safety stop: do not ask the user, and do not reply in its thread. When you stop, post one general pull request comment: the first line `🤖 Not fixed:`, then one line for each such finding, `- <file>:<line> <the finding in a few words>: <why, in 15 words or fewer>`. After a safety stop, add the line `- Stopped: <the reason>`. Post no such comment when you fixed every finding.";
+	const safety = `Safety stop: stop after ${MAX_ROUNDS} rounds (one round is one push of fixes), even if findings are left. Also stop when a finding comes back after you fixed it ${MAX_REPEATS} times.`;
+	const end = ["Do not merge or approve the pull request, and do not move it back to draft."];
+	if (personal) {
+		const rest = [
+			clone,
+			"This repo belongs to the user's own GitHub account, not to an organization. It has no Compass and no Semgrep: do not wait for them, do not ask for a review, and do not post `/compass-review`.",
+			...(asked ? [conflicts] : []),
+			bots,
+			`Done: stop when ${asked ? "the pull request has no conflicts and " : ""}no bot comment is left to fix. There is no review to wait for. When there was nothing to fix, stop at once and say so.`,
+			safety,
+			unfixed,
+			...end,
+			`Your final reply: ${asked ? "whether you resolved merge conflicts, " : ""}the findings you fixed, the findings left, and the comments you posted.`,
+		];
+		const steps = [`Read skill://fix and follow it, with the changes below. Where they differ, these steps win. The only pull request comment you post is the one in step ${rest.indexOf(unfixed) + 2}.`, ...rest];
+		return [
+			`Fix ${asked ? "the merge conflicts and " : ""}the bot review comments on ${p.url} (${repo}#${p.number}, branch ${p.headRefName}). ${why}`,
+			"",
+			...steps.map((s, i) => `${i + 1}. ${s}`),
+		].join("\n");
+	}
 	const steps = [
-		`Read skill://fix and follow it, with the changes below. Where they differ, these steps win. The only pull request comments you post are the two in steps 3 and ${asked ? 8 : 7}.`,
-		`Work only in your own clone of ${repo} at ${w.clone}, on branch ${p.headRefName}. No other agent and no person uses it. Do not change any other clone of the repo. Keep your other files (scripts, notes, diffs) in ${w.dir}, outside the clone. That folder is deleted when your pane closes.`,
+		`Read skill://fix and follow it, with the changes below. Where they differ, these steps win. The only pull request comments you post are the two in steps ${asked ? 4 : 3} and ${asked ? 9 : 7}.`,
+		clone,
+		...(asked ? [conflicts] : []),
 		"Compass: its review is the check whose name starts with `Compass Code Review` and the `ws-compass[bot]` review on the head commit. The jobs of the `Compass` workflow (`Run / Compass`, `Run / Apply Changes`, and the others) are its chat mode: ignore them, also when they are skipped. Never write `@ws-compass` in a comment, because that starts the chat mode, which can push commits. If the head commit has no `Compass Code Review` check and no Compass review 5 minutes after it was pushed (or now, if it is older), post one general pull request comment whose whole body is `/compass-review`. Post it at most once per head commit. If no Compass review of the head commit comes 30 minutes after that comment, stop and say so.",
-		"Semgrep: the `semgrep-cloud-platform/scan` check and the Semgrep review comments on the head commit. Fix them with the same rules as Compass: real fixes only, a guard test for each fix, the ledger, no replies to bot comments, `git push --force-with-lease`, and resolve each fixed thread.",
-		...(asked
-			? ["Other bots: also address the review comments that other tools (bots) left on the head commit. Fix them with the same rules as Compass and Semgrep: real fixes only, a guard test for each fix, the ledger, no replies to bot comments, `git push --force-with-lease`, and resolve each fixed thread."]
-			: []),
+		`Semgrep: the \`semgrep-cloud-platform/scan\` check and the Semgrep review comments on the head commit. Fix them with the same rules as Compass: ${rules}.`,
+		...(asked ? [bots] : []),
 		"The loop: after each push, wait for the Compass review and the Semgrep result of the new head commit, then fix what they find. Stop when both have no findings on the head commit, or when only findings you cannot fix are left. Wait inside your turn, with a bash loop (a background job is fine), and do not end your turn while you wait: this pane closes about 2 minutes after you stop.",
-		`Safety stop: stop after ${MAX_ROUNDS} rounds (one round is one push of fixes), even if findings are left. Also stop when a finding comes back after you fixed it ${MAX_REPEATS} times.`,
-		"A finding you cannot fix (it is wrong, out of scope, or needs the user), and every finding left at a safety stop: do not ask the user, and do not reply in its thread. When you stop, post one general pull request comment: the first line `🤖 Not fixed:`, then one line for each such finding, `- <file>:<line> <the finding in a few words>: <why, in 15 words or fewer>`. After a safety stop, add the line `- Stopped: <the reason>`. Post no such comment when you fixed every finding.",
-		"Do not merge or approve the pull request, and do not move it back to draft.",
-		"Your final reply: the rounds, the findings you fixed, the findings left, and the comments you posted.",
+		safety,
+		unfixed,
+		...end,
+		`Your final reply: the rounds, ${asked ? "whether you resolved merge conflicts, " : ""}the findings you fixed, the findings left, and the comments you posted.`,
 	];
 	return [
-		`Fix the Compass and Semgrep findings on ${p.url} (${repo}#${p.number}, branch ${p.headRefName}). ${why} Keep going until Compass and Semgrep have no findings on the head commit.`,
+		`Fix the Compass and Semgrep findings on ${p.url} (${repo}#${p.number}, branch ${p.headRefName}). ${why} Keep going until Compass and Semgrep have no findings on the head commit${asked ? " and the pull request has no merge conflicts" : ""}.`,
 		"",
 		...steps.map((s, i) => `${i + 1}. ${s}`),
 	].join("\n");
@@ -247,8 +277,9 @@ export default function herdrPrAutofix(pi: ExtensionAPI) {
 
 	// Starts one agent per pull request and records it in agents. The clones and the waits for omp
 	// run at once; the panes open one at a time, because the first one makes SPACE and each one
-	// puts back the view that was shown. asked: the user asked for these agents (see task).
-	async function startAll(prs: OpenPr[], agents: Agent[], asked = false) {
+	// puts back the view that was shown. asked: the user asked for these agents (see task). login:
+	// the gh user, whose own repos have no Compass and no Semgrep.
+	async function startAll(prs: OpenPr[], agents: Agent[], login: string, asked = false) {
 		const runs: { p: OpenPr; o: Outcome; dir?: string }[] = [];
 		try {
 			const { workers, open } = await scan();
@@ -269,7 +300,8 @@ export default function herdrPrAutofix(pi: ExtensionAPI) {
 				const { p, w } = x;
 				const pane = paneName(p.repository.nameWithOwner, p.number);
 				try {
-					const t = await herdr.newPane(SPACE, TAB, w.folder, task(p, w, asked));
+					const personal = p.repository.nameWithOwner.split("/")[0].toLowerCase() === login.toLowerCase();
+					const t = await herdr.newPane(SPACE, TAB, w.folder, task(p, w, asked, personal));
 					runs.push({ p, dir: w.dir, o: { result: "started", spaceId: t.space, pane, terminal: t.terminal, folder: w.folder, note: w.how } });
 				} catch (err) {
 					fs.rmSync(w.dir, { recursive: true, force: true });
@@ -408,7 +440,7 @@ export default function herdrPrAutofix(pi: ExtensionAPI) {
 				]);
 			}
 		}
-		if (asked.length > 0) await startAll(asked, agents, true);
+		if (asked.length > 0) await startAll(asked, agents, poll.login, true);
 	}
 
 	// The last poll of this session: requests wait in REQUESTS until the first one.
@@ -425,7 +457,7 @@ export default function herdrPrAutofix(pi: ExtensionAPI) {
 			? poll.open.filter(p => before.has(p.url) && !p.isDraft && p.author?.login === poll.login)
 			: [];
 		const fresh = moved.filter(p => !agents.some(a => a.url === p.url && a.head === p.headRefOid));
-		if (fresh.length > 0) await startAll(fresh, agents);
+		if (fresh.length > 0) await startAll(fresh, agents, poll.login);
 		await requests(poll, agents, new Set(fresh.map(p => p.url)));
 		if (JSON.stringify(agents) !== JSON.stringify(saved)) write(STATE, agents);
 		// Last, so that a restart during a start finds the move again.

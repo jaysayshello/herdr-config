@@ -43,7 +43,7 @@ Each script stops if you use it on the wrong system. The scripts do not delete l
 - Remote workers (`herdr_remote`): when you ask the orchestrator for a remote worker, it runs the task with `claude -p` in a new remote agent sandbox, reports the answer, and deletes the sandbox. It needs a sandbox CLI with the `agent run`, `agent exec`, `agent open` and `agent delete` commands. Put its path in `~/.config/herdr-remote/config.json`, outside the repo: `{"cli": "<path>", "expiry": "4h", "max_running": 3}`. Without this file, the orchestrator has no `herdr_remote` tool.
 - `/claude` and `/omp`: orchestrator commands that change idle and done terminals from omp to Claude Code, and back.
 - `/reload`: an orchestrator command that starts each idle or done omp session again.
-- PR fix agents: when a PR changes from draft to ready, an agent fixes its Compass and Semgrep findings.
+- PR fix agents: when a PR changes from draft to ready, an agent fixes its Compass and Semgrep findings. `f` in the Pull requests panel starts one at once, and that agent also resolves merge conflicts with the base branch (with a merge, not a rebase) and fixes other bots' review comments. In a repo of your own GitHub account there is no Compass or Semgrep, so the agent only resolves conflicts and fixes bot comments.
 - Focus links: a click on a `herdr-focus://` link shows its terminal and pulses its border green. On macOS, `Herdr Focus.app` opens the link. On Windows, `scripts/herdr-focus.ps1` opens it.
 - Clear the prompt (`omp/extensions/esc-clear.ts`): press `Esc` twice in half a second to clear the text in the omp prompt. Press `Up` to get it back.
 - AI usage panel (`t3-usage`, Windows): shows the Claude and OpenAI token use and limits. Press `ctrl-shift-u` to show or hide it.

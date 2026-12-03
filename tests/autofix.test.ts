@@ -195,10 +195,37 @@ test(
 		expect(t).toContain("The user asked for a fix of its findings at head commit aaaaaaa.");
 		expect(t).not.toContain("moved from draft");
 		expect(t).toContain("review comments that other tools (bots) left on the head commit");
+		// A request also resolves conflicts with the base branch, by a merge, never a rebase.
+		expect(t).toContain("Merge conflicts:");
+		expect(t).toContain("`git merge origin/<base>`");
+		expect(t).toContain("Compass Code Review");
 		// Its pull request closes, so the tests below start with no pane, no record and no messages.
 		await poll([]);
 		expect(await paneTerminals(0)).toEqual([]);
 		expect(recordOf(7)).toBeUndefined();
+		pi.sent.length = 0;
+		clonedTo.length = 0;
+	},
+	LONG,
+);
+
+test(
+	"a request in a repo of the user's own account gets no Compass or Semgrep steps",
+	async () => {
+		const mine: OpenPr = { ...pr("hobby", 8, false), url: `https://github.com/${ME}/hobby/pull/8`, repository: { nameWithOwner: `${ME}/hobby` } };
+		await poll([mine]);
+		ask(mine.url);
+		await waitFor(() => sent("herdr-pr-autofix").length > 0, "request handled", 120_000, 50);
+		expect(sent("herdr-pr-autofix")[0]).toContain("result: started");
+		const t = taskOf(recordOf(8)!.terminal!);
+		expect(t).toContain("It has no Compass and no Semgrep");
+		expect(t).toContain("Merge conflicts:");
+		expect(t).toContain("review comments that other tools (bots) left on the head commit");
+		expect(t).not.toContain("Compass Code Review");
+		expect(t).not.toContain("semgrep-cloud-platform/scan");
+		// Its pull request closes, so the tests below start with no pane, no record and no messages.
+		await poll([]);
+		expect(await paneTerminals(0)).toEqual([]);
 		pi.sent.length = 0;
 		clonedTo.length = 0;
 	},
@@ -235,6 +262,8 @@ test(
 			const info = await get(r.terminal!);
 			expect(fs.realpathSync(info.foreground?.cwd ?? info.cwd ?? "")).toBe(clone);
 			expect(taskOf(r.terminal!)).toContain(`Work only in your own clone of ${r.url.split("/").slice(3, 5).join("/")} at ${clone}`);
+			// A move to ready runs the Compass and Semgrep loop only, as before.
+			expect(taskOf(r.terminal!)).not.toContain("Merge conflicts:");
 		}
 
 		// A started agent whose watch starts gets its WORKING box and no orchestrator turn, so Herdr
