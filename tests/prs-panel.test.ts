@@ -4,7 +4,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import * as path from "node:path";
 import { prFixture } from "../bench/lib/fakegh.ts";
-import { type Cx, find, host, loadMod, ModVm, resetHost } from "../bench/lib/modvm.ts";
+import { command, type Cx, find, host, loadMod, ModVm, nextIdle, resetHost } from "../bench/lib/modvm.ts";
 
 const modDir = path.join(import.meta.dir, "../herdr-app/mods/t3-prs");
 const Mod = await loadMod(modDir);
@@ -69,4 +69,76 @@ test("the poll loop keeps polling after a poll throws", async () => {
 	} finally {
 		globalThis.localStorage.setItem = set;
 	}
+});
+
+// The keyboard in the list. prFixture(3, 2): Ready holds #1000 and #1002, Draft holds #1001, and
+// Merged holds #900 and #901. The command loop (the second task) runs; the poll loop does not.
+const url = (n: number) => `https://github.com/bench-user/repo-${(n - 1000) % 5}/pull/${n}`;
+const send = async (c: string) => {
+	const idle = nextIdle();
+	command(c);
+	await idle;
+};
+const press = (vm: ModVm, k: string) => find(vm.draw(), "t3-prs-root")!.handlers.on_key_down({ keystroke: k }, vm.cx());
+const ran = (name: string) => host.runs.some(r => r.name === name);
+
+async function keyboardVm() {
+	open = prFixture(3, 2);
+	host.focused = { pane: "p1" };
+	const vm = new ModVm(Mod).init();
+	vm.start(1);
+	await vm.mod.load(vm.cx());
+	await send("jump");
+	return vm;
+}
+
+test("the keys walk the rows and the group headers in the order they show", async () => {
+	const vm = await keyboardVm();
+	// From #1000: #1002, the Draft header, then #1001.
+	for (const k of ["down", "down", "down"]) press(vm, k);
+	press(vm, "d");
+	expect(ran(`t3-prs.ready:${url(1001)}`)).toBe(true);
+	press(vm, "up");
+	press(vm, "up");
+	press(vm, "d");
+	expect(ran(`t3-prs.draft:${url(1002)}`)).toBe(true);
+});
+
+test("[ folds the group of the row and keeps the keyboard on its header; Enter opens it again", async () => {
+	const vm = await keyboardVm();
+	press(vm, "[");
+	expect(find(vm.draw(), "pr-repo-0-1000")).toBeNull();
+	// The header has no pull request to act on.
+	press(vm, "d");
+	expect(host.runs.filter(r => r.name.startsWith("t3-prs.")).length).toBe(0);
+	press(vm, "enter");
+	press(vm, "down");
+	press(vm, "d");
+	expect(ran(`t3-prs.draft:${url(1000)}`)).toBe(true);
+});
+
+test("a close from the keys asks first, takes the keyboard back, and keeps the place of the row", async () => {
+	const vm = await keyboardVm();
+	host.exec = async (cmd, args) => {
+		if (cmd === "gh" && args[0] === "pr" && args[1] === "close") return { code: 0, stdout: "", stderr: "" };
+		if (cmd === "gh" && (args[3] ?? "").includes("pullRequests(states: OPEN")) return { code: 0, stdout: JSON.stringify(open), stderr: "" };
+		return { code: 1, stdout: "", stderr: "not in this test" };
+	};
+	press(vm, "x");
+	expect(host.overlays.at(-1).props.command.name).toBe(`t3-prs.close:${url(1000)}`);
+	// The dialog has the keyboard until it confirms; then #1000 is gone from the next poll.
+	host.focus = "dialog";
+	open = prFixture(3, 2);
+	open.data.viewer.pullRequests.nodes.shift();
+	await send(`close:${url(1000)}`);
+	press(vm, "d");
+	expect(ran(`t3-prs.draft:${url(1002)}`)).toBe(true);
+});
+
+test("Esc gives the keyboard back to the pane, and the keys then do nothing", async () => {
+	const vm = await keyboardVm();
+	press(vm, "escape");
+	expect(host.runs.some(r => r.name === "pane.focus" && (r.args as any)?.pane === "p1")).toBe(true);
+	press(vm, "x");
+	expect(host.overlays.length).toBe(0);
 });
