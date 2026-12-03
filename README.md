@@ -36,7 +36,7 @@ Each script stops if you use it on the wrong system. The scripts do not delete l
 
 ## Features
 
-- Pull requests panel (`t3-prs`): shows the CI state, approvals and comments of each PR. Right-click a PR to merge, close or change it to Ready or Draft. Press `cmd-alt-p` to move the keyboard into the list (macOS). Then use the arrow keys to move, `Enter` to open a PR or fold a group, `[` and `]` to fold and open a group, `c` to copy, `d` to change Ready or Draft, `m` to merge, `x` to close, `r` to refresh and `Esc` to go back. The bottom of the list shows the keys of the row.
+- Pull requests panel (`t3-prs`): shows the CI state, approvals and comments of each PR. Right-click a PR to copy it, merge it, close it, change it to Ready or Draft, or ask for a fix agent. Press `cmd-alt-p` to move the keyboard into the list (macOS), and `ctrl-d` or `Esc` to go back to the pane. In the list, use the arrow keys to move, `Enter` to open a PR or fold a group, `[` and `]` to fold and open a group, and `Space` to open the menu of the PR. Each menu item also has its own key: `c` to copy, `d` to change Ready or Draft, `t` to merge, `f` to ask for a fix agent and `x` to close. For a Terraform PR that Atlantis plans, `t` comments `atlantis apply` instead of a merge. `r` refreshes. The bottom of the list shows the keys of the row.
 - Beads panel (`t3-beads`, macOS): shows the [beads](https://github.com/gastownhall/beads) progress of the space. Press `cmd-alt-b` to show or hide it.
 - Spaces list (`t3-spaces`): shows each space with a picture and the status of its agents.
 - Orchestrator (`orchestrator/.omp/`): an omp session that sends tasks to the other terminals and reports the results.
