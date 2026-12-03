@@ -4,7 +4,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import * as path from "node:path";
 import { prFixture } from "../bench/lib/fakegh.ts";
-import { type Cx, find, host, loadMod, ModVm, resetHost } from "../bench/lib/modvm.ts";
+import { command, type Cx, type ExecResult, find, host, loadMod, ModVm, nextIdle, nodeOf, resetHost } from "../bench/lib/modvm.ts";
 
 const modDir = path.join(import.meta.dir, "../herdr-app/mods/t3-prs");
 const Mod = await loadMod(modDir);
@@ -69,4 +69,192 @@ test("the poll loop keeps polling after a poll throws", async () => {
 	} finally {
 		globalThis.localStorage.setItem = set;
 	}
+});
+
+// The keyboard in the list. prFixture(3, 2): Ready holds #1000 and #1002, Draft holds #1001, and
+// Merged holds #900 and #901. The command loop (the second task) runs; the poll loop does not.
+const url = (n: number) => `https://github.com/bench-user/repo-${(n - 1000) % 5}/pull/${n}`;
+const send = async (c: string) => {
+	const idle = nextIdle();
+	command(c);
+	await idle;
+};
+const press = (vm: ModVm, k: string) => find(vm.draw(), "t3-prs-root")!.handlers.on_key_down({ keystroke: k }, vm.cx());
+const ran = (name: string) => host.runs.some(r => r.name === name);
+const ranWith = (name: string, args: Record<string, unknown>) => host.runs.some(r => r.name === name && JSON.stringify(r.args) === JSON.stringify(args));
+
+// The command loop's cx.sleep (Ctrl+a's wait for Herdr's focus change) runs `wait` and resolves at once.
+async function keyboardVm(wait: () => unknown = () => {}) {
+	open = prFixture(3, 2);
+	host.focused = { pane: "p1" };
+	const vm = new ModVm(Mod).init();
+	vm.tasks[1]({ ...vm.cx(), sleep: async () => wait() }).catch(() => {});
+	await vm.mod.load(vm.cx());
+	await send("jump");
+	return vm;
+}
+
+test("the keys walk the rows and the group headers in the order they show", async () => {
+	const vm = await keyboardVm();
+	// From #1000: #1002, the Draft header, then #1001.
+	for (const k of ["down", "down", "down"]) press(vm, k);
+	press(vm, "d");
+	expect(ran(`t3-prs.ready:${url(1001)}`)).toBe(true);
+});
+
+test("[ folds the group of the row and keeps the keyboard on its header; Enter opens it again", async () => {
+	const vm = await keyboardVm();
+	press(vm, "[");
+	expect(find(vm.draw(), "pr-repo-0-1000")).toBeNull();
+	// The header has no pull request to act on.
+	press(vm, "d");
+	expect(host.runs.filter(r => r.name.startsWith("t3-prs.")).length).toBe(0);
+	press(vm, "enter");
+	press(vm, "down");
+	press(vm, "d");
+	expect(ran(`t3-prs.draft:${url(1000)}`)).toBe(true);
+});
+
+test("a close from the keys asks first, takes the keyboard back, and keeps the place of the row", async () => {
+	const vm = await keyboardVm();
+	host.exec = async (cmd, args) => {
+		if (cmd === "gh" && args[0] === "pr" && args[1] === "close") return { code: 0, stdout: "", stderr: "" };
+		if (cmd === "gh" && (args[3] ?? "").includes("pullRequests(states: OPEN")) return { code: 0, stdout: JSON.stringify(open), stderr: "" };
+		return { code: 1, stdout: "", stderr: "not in this test" };
+	};
+	press(vm, "x");
+	expect(host.overlays.at(-1).props.command.name).toBe(`t3-prs.close:${url(1000)}`);
+	// The dialog has the keyboard until it confirms; then #1000 is gone from the next poll.
+	host.focus = "dialog";
+	open = prFixture(3, 2);
+	open.data.viewer.pullRequests.nodes.shift();
+	await send(`close:${url(1000)}`);
+	expect(await until(() => !find(vm.draw(), "pr-repo-0-1000"))).toBe(true);
+	press(vm, "d");
+	expect(ran(`t3-prs.draft:${url(1002)}`)).toBe(true);
+});
+
+test("Esc gives the keyboard back to the pane, and the keys then do nothing", async () => {
+	const vm = await keyboardVm();
+	press(vm, "escape");
+	expect(ranWith("pane.focus", { pane: "p1" })).toBe(true);
+	press(vm, "x");
+	expect(host.overlays.length).toBe(0);
+});
+
+// The rows of the list, by id, in the order they show.
+const order = (vm: ModVm) => find(vm.draw(), "prs-list")!.items.map(el => nodeOf(el)!.key);
+
+test("Ctrl+d gives the keyboard back to the pane from the list, and moves right elsewhere", async () => {
+	const vm = await keyboardVm();
+	await send("right");
+	expect(ranWith("pane.focus", { pane: "p1" })).toBe(true);
+	await send("right");
+	expect(ranWith("pane.go", { direction: "right" })).toBe(true);
+});
+
+test("Ctrl+a from the leftmost pane comes back to the row the list had", async () => {
+	const vm = await keyboardVm();
+	press(vm, "down");
+	await send("right");
+	// The focus stays on p1: no pane to the left of it.
+	await send("left");
+	expect(ranWith("pane.go", { direction: "left" })).toBe(true);
+	expect(await until(() => vm.mod.active())).toBe(true);
+	press(vm, "d");
+	expect(ran(`t3-prs.draft:${url(1002)}`)).toBe(true);
+});
+
+test("Ctrl+a moves to the pane on the left when there is one, and leaves the list alone", async () => {
+	// Herdr moves the focus to p0 while the list waits.
+	const vm = await keyboardVm(() => (host.focused = { pane: "p0" }));
+	await send("right");
+	await send("left");
+	expect(ranWith("pane.go", { direction: "left" })).toBe(true);
+	expect(await until(() => vm.mod.active())).toBe(false);
+});
+
+test("Space opens the menu of the row; Down and Enter run its second item", async () => {
+	const vm = await keyboardVm();
+	press(vm, "space");
+	expect(find(vm.draw(), "pr-menu-copy")).not.toBeNull();
+	press(vm, "down");
+	press(vm, "enter");
+	expect(ran(`t3-prs.draft:${url(1000)}`)).toBe(true);
+	expect(find(vm.draw(), "pr-menu")).toBeNull();
+});
+
+test("Move to Draft moves the row before gh answers, and back when gh fails", async () => {
+	const vm = await keyboardVm();
+	const gh = Promise.withResolvers<ExecResult>();
+	const poll = host.exec;
+	host.exec = (cmd, args) => (cmd === "gh" && args[1] === "ready" ? gh.promise : poll(cmd, args));
+	press(vm, "d");
+	// #1000 is under Draft at once, while gh still runs.
+	expect(await until(() => order(vm).indexOf("pr-repo-0-1000") > order(vm).indexOf("draft"))).toBe(true);
+	gh.resolve({ code: 1, stdout: "", stderr: "no permission" });
+	expect(await until(() => order(vm).indexOf("pr-repo-0-1000") < order(vm).indexOf("draft"))).toBe(true);
+	expect(host.toasts.some(t => t.title === "Move to Draft failed")).toBe(true);
+});
+
+test("c copies the Slack text without asking GitHub", async () => {
+	const vm = await keyboardVm();
+	host.calls = [];
+	host.exec = async () => ({ code: 0, stdout: "", stderr: "" });
+	press(vm, "c");
+	expect(await until(() => host.toasts.some(t => t.title === "Copied for Slack"))).toBe(true);
+	const copy = host.calls.find(c => c.cmd === "/bin/sh");
+	expect(copy?.args.at(-1)).toBe(`[\`repo-0\`] Bench pull request 0 with a title of a usual length: ${url(1000)}`);
+	expect(host.calls.some(c => c.cmd === "gh" || c.cmd === "zsh")).toBe(false);
+});
+
+test("t on a Terraform pull request that Atlantis planned asks to apply, not to merge", async () => {
+	const vm = await keyboardVm();
+	const poll = host.exec;
+	const contexts = { data: { repository: { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [{ context: "atlantis/plan", state: "SUCCESS" }, {}] } } } }] } } } } };
+	host.exec = async (cmd, args) => {
+		if (cmd === "gh" && (args[3] ?? "").includes("contexts(first")) return { code: 0, stdout: JSON.stringify(contexts), stderr: "" };
+		if (cmd === "gh" && args[1] === "comment") return { code: 0, stdout: "", stderr: "" };
+		return poll(cmd, args);
+	};
+	// #1000 may merge (CLEAN): the check at merge time still finds the plan.
+	press(vm, "t");
+	expect(await until(() => host.overlays.length > 0)).toBe(true);
+	const name = host.overlays.at(-1).props.command.name as string;
+	expect(name.startsWith("t3-prs.apply:")).toBe(true);
+	await send(name.slice("t3-prs.".length));
+	expect(await until(() => host.calls.some(c => c.args[1] === "comment"))).toBe(true);
+	expect(host.calls.find(c => c.args[1] === "comment")!.args).toContain("atlantis apply");
+	expect(host.calls.some(c => c.args[1] === "merge")).toBe(false);
+});
+
+test("f asks the PR fix agents for this pull request", async () => {
+	const vm = await keyboardVm();
+	host.exec = async () => ({ code: 0, stdout: "", stderr: "" });
+	press(vm, "f");
+	expect(await until(() => host.toasts.some(t => t.title === "Fix agent asked"))).toBe(true);
+	const ask = host.calls.find(c => c.cmd === "/bin/sh")!;
+	expect(ask.args[1]).toContain(".local/state/herdr-pr-autofix");
+	expect(ask.args.at(-1)).toBe(url(1000));
+});
+
+// #1002 has no review decision (its repo needs no review), as prFixture makes every third one.
+test("t merges a pull request in a repo that needs no review, and says why when GitHub blocks it", async () => {
+	const vm = await keyboardVm();
+	const poll = host.exec;
+	const contexts = { data: { repository: { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [] } } } }] } } } } };
+	host.exec = async (cmd, args) => {
+		if (cmd === "gh" && (args[3] ?? "").includes("contexts(first")) return { code: 0, stdout: JSON.stringify(contexts), stderr: "" };
+		if (cmd === "gh" && args[0] === "repo") return { code: 0, stdout: JSON.stringify({ squashMergeAllowed: true }), stderr: "" };
+		return poll(cmd, args);
+	};
+	press(vm, "down");
+	// BLOCKED: GitHub permits no merge yet.
+	press(vm, "t");
+	expect(host.toasts.at(-1).body).toBe("repo-2 #1002: a required check or review is missing.");
+	open.data.viewer.pullRequests.nodes[2].mergeStateStatus = "CLEAN";
+	await vm.mod.load(vm.cx());
+	press(vm, "t");
+	expect(await until(() => host.overlays.length > 0)).toBe(true);
+	expect(host.overlays.at(-1).props.command.name).toStartWith("t3-prs.merge:");
 });
