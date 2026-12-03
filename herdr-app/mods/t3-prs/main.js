@@ -24,7 +24,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, theme, props, run, spaces, focused, nextCommand, notify, openOverlay, closeOverlay } from "herdr";
+import { exec, theme, props, run, shared, spaces, focused, nextCommand, notify, openOverlay, closeOverlay } from "herdr";
 import { checkCodeOwners } from "./owners.js";
 import { fetchComments, summarize } from "./comments.js";
 
@@ -198,20 +198,21 @@ export default class PullRequests extends View {
       return;
     }
     this.cursor = null;
-    const sp = spaces();
-    if (list.length && sp.findIndex((s) => s.active) === sp.length - 1) {
+    // The last space as the sidebar lists them (t3-spaces), which is not always the last made.
+    const sp = spaces(), order = shared("space.order")?.rows ?? sp.map((s) => s.id);
+    if (list.length && order.at(-1) === sp.find((s) => s.active)?.id) {
       this.back = focused()?.pane ?? null;
       this.cursor = list[0].url;
       this.handle.focus();
     } else {
-      run("space.next");
+      run("tmux-keys.space-next");
     }
   }
 
   up() {
     if (!this.active()) {
       this.cursor = null;
-      return run("space.prev");
+      return run("tmux-keys.space-prev");
     }
     const list = this.visible();
     const i = list.findIndex((p) => p.url === this.cursor);
