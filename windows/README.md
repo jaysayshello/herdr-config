@@ -3,6 +3,7 @@
 `windows/herdr-app/` is the Windows desktop app's folder (`C:\Users\<me>\.config\herdr-app`). It has Windows versions of the layout and mods, and some mods only for Windows:
 
 - Windows keys: `ctrl` or `alt` in place of `cmd`. New spaces open in WSL.
+- Pull requests panel keys: `ctrl-shift-g` moves the keyboard into the list (macOS uses `cmd-alt-p`). `ctrl-d`, `ctrl-a`, `Space` and the action keys work as on macOS. `f` asks for a fix agent only for a PR of gh's active account in WSL, because the orchestrator's fix agents watch only that account.
 - `balance-panes.ps1` in place of the shell script.
 - macOS-style window buttons at the top left (`t3-chrome/lights.js`, also copied into `t3-tabs`).
 - One Spaces list: the WSL spaces first, then this computer's, with no machine headings.
