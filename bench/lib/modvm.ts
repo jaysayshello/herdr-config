@@ -46,6 +46,10 @@ export const host = {
 	layout: null as unknown,
 	// Values mods share (shared / setShared), as one Herdr window keeps them for all its mods.
 	shared: {} as Record<string, unknown>,
+	// The focus handle that holds the keyboard (cx.focus_handle(), then .focus()), and the items
+	// a ScrollHandle was asked to scroll to, in order.
+	focus: null as unknown,
+	scrolls: [] as number[],
 	// Commands waiting for the mod's nextCommand(), and the mod's waiting nextCommand() calls.
 	commands: [] as string[],
 	waiters: [] as ((c: string) => void)[],
@@ -54,7 +58,7 @@ export const host = {
 };
 
 export function resetHost(mod = "") {
-	Object.assign(host, { mod, props: {}, calls: [], runs: [], toasts: [], overlays: [], closed: [], commands: [], waiters: [], idle: [], spaces: [], panes: [], focused: null, layout: null, shared: {} });
+	Object.assign(host, { mod, props: {}, calls: [], runs: [], toasts: [], overlays: [], closed: [], commands: [], waiters: [], idle: [], spaces: [], panes: [], focused: null, layout: null, shared: {}, focus: null, scrolls: [] });
 	host.storage = new Map();
 	host.exec = async () => ({ code: 1, stdout: "", stderr: "modvm: no exec set" });
 }
@@ -178,7 +182,11 @@ export class ModVm {
 			// The poll loop's wait: real time, so a started poll loop keeps Herdr's pace.
 			sleep: ms => Bun.sleep(ms),
 			stop_propagation() {},
-			focus_handle: () => ({ is_focused: () => false, focus() {} }),
+			// One handle at a time holds the keyboard, as in Herdr.
+			focus_handle: () => {
+				const h = { is_focused: () => host.focus === h, focus: () => void (host.focus = h) };
+				return h;
+			},
 			timer: { every() {}, after() {} },
 		};
 		return cx;
@@ -282,6 +290,8 @@ plugin({
 			exports: {
 				h_flex: factory("h_flex"), v_flex: factory("v_flex"), Popover: factory("popover"), Input: factory("input"), InputState: factory("input-state"),
 				HoverCard: { new: (id: string) => element("hovercard").id(id) },
+				Popup: { new: (id: string, trigger: unknown) => element("popup").id(id).trigger(trigger) },
+				ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => void host.scrolls.push(i), release: () => true }) },
 			},
 		}));
 	},
