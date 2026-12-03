@@ -895,8 +895,8 @@ export default class PullRequests extends View {
     const pr = e.pr && e.group !== "merged" ? e.pr : null;
     const word = { merge: pr?.atlantis === "planned" ? "apply" : "merge" };
     const keys = this.menuFor != null ? ["Up and Down choose", "Enter run", "Esc close"]
-      : !e.pr ? [this.folded[e.group] ? "Enter or ] open" : "Enter or [ fold", "r refresh", "Esc back"]
-      : ["Enter open", ...(pr ? ["Space menu", ...actions(pr).map(([id, , , key]) => `${key} ${word[id] ?? id}`)] : []), "[ fold", "r refresh", "Esc back"];
+      : !e.pr ? ["r refresh"]
+      : ["Enter open", ...(pr ? actions(pr).map(([id, , , key]) => `${key} ${word[id] ?? id}`) : []), "r refresh"];
     return v_flex().id("prs-keys").flex_none().px(16).py(6).gap(2).border_t(1).border_color(t.border).text_size(11)
       .children((pr ? this.about(pr).lines.slice(1) : []).map((line) => div().text_color(t.muted).child(line)))
       .child(div().text_color(t.dim).child(keys.join("  ·  ")));
