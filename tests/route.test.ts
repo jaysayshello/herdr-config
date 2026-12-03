@@ -90,13 +90,12 @@ else if (args[0] === "do" && args[1] === "pane.split") {
 	fs.writeFileSync(path.join(bin, "hc"), hc, { mode: 0o755 });
 	fs.writeFileSync(path.join(bin, "herdr-app"), app, { mode: 0o755 });
 
-	const id = (s: string) => s;
 	plugin({
 		name: "omp-stub",
 		setup(build) {
 			build.module("@oh-my-pi/pi-coding-agent", () => ({
 				loader: "object",
-				exports: { theme: { fg: (_c: string, s: string) => s, bg: (_c: string, s: string) => s, bold: id, italic: id, dim: id } },
+				exports: {},
 			}));
 		},
 	});

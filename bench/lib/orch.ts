@@ -1,19 +1,22 @@
 // Loads the orchestrator's extensions and tools from the repo checkout, outside omp, with a fake
 // `pi`: exec runs real commands (in the sandbox env), and messages, tools, commands and events are
-// recorded with the time they happened. "@oh-my-pi/pi-coding-agent" is a stub module: the files
-// use only its types and `theme`. The pi-tui JSX runtime is a stub too: jsx() returns its node.
+// recorded with the time they happened. "@oh-my-pi/pi-coding-agent" is a stub module with no exports:
+// the files use only its types, as omp 19.4 exports no `theme`. The pi-tui JSX runtime is a stub too:
+// jsx() returns its node.
 import "./guard.ts";
 import * as path from "node:path";
 import { plugin } from "bun";
 import { now, run } from "./proc.ts";
 
 const id = (s: string) => s;
+// The theme omp gives as ctx.ui.theme, without colours.
+const theme = { fg: (_c: string, s: string) => s, bg: (_c: string, s: string) => s, bold: id, italic: id, dim: id };
 plugin({
 	name: "omp-stub",
 	setup(build) {
 		build.module("@oh-my-pi/pi-coding-agent", () => ({
 			loader: "object",
-			exports: { theme: { fg: (_c: string, s: string) => s, bg: (_c: string, s: string) => s, bold: id, italic: id, dim: id } },
+			exports: {},
 		}));
 		build.module("@oh-my-pi/pi-tui/jsx-runtime", () => ({
 			loader: "object",
@@ -96,7 +99,7 @@ export function fakeCtx() {
 	return {
 		agent: { kind: "main" },
 		hasUI: true,
-		ui: { setWidget: (k: string, v: unknown) => widgets.set(k, v), notify() {}, setStatus() {} },
+		ui: { theme, setWidget: (k: string, v: unknown) => widgets.set(k, v), notify() {}, setStatus() {} },
 		widgets,
 	};
 }
