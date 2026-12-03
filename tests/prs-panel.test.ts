@@ -83,11 +83,12 @@ const press = (vm: ModVm, k: string) => find(vm.draw(), "t3-prs-root")!.handlers
 const ran = (name: string) => host.runs.some(r => r.name === name);
 const ranWith = (name: string, args: Record<string, unknown>) => host.runs.some(r => r.name === name && JSON.stringify(r.args) === JSON.stringify(args));
 
-async function keyboardVm() {
+// The command loop's cx.sleep (Ctrl+a's wait for Herdr's focus change) runs `wait` and resolves at once.
+async function keyboardVm(wait: () => unknown = () => {}) {
 	open = prFixture(3, 2);
 	host.focused = { pane: "p1" };
 	const vm = new ModVm(Mod).init();
-	vm.start(1);
+	vm.tasks[1]({ ...vm.cx(), sleep: async () => wait() }).catch(() => {});
 	await vm.mod.load(vm.cx());
 	await send("jump");
 	return vm;
@@ -152,6 +153,27 @@ test("Ctrl+d gives the keyboard back to the pane from the list, and moves right 
 	expect(ranWith("pane.go", { direction: "right" })).toBe(true);
 });
 
+test("Ctrl+a from the leftmost pane comes back to the row the list had", async () => {
+	const vm = await keyboardVm();
+	press(vm, "down");
+	await send("right");
+	// The focus stays on p1: no pane to the left of it.
+	await send("left");
+	expect(ranWith("pane.go", { direction: "left" })).toBe(true);
+	expect(await until(() => vm.mod.active())).toBe(true);
+	press(vm, "d");
+	expect(ran(`t3-prs.draft:${url(1002)}`)).toBe(true);
+});
+
+test("Ctrl+a moves to the pane on the left when there is one, and leaves the list alone", async () => {
+	// Herdr moves the focus to p0 while the list waits.
+	const vm = await keyboardVm(() => (host.focused = { pane: "p0" }));
+	await send("right");
+	await send("left");
+	expect(ranWith("pane.go", { direction: "left" })).toBe(true);
+	expect(await until(() => vm.mod.active())).toBe(false);
+});
+
 test("Space opens the menu of the row; Down and Enter run its second item", async () => {
 	const vm = await keyboardVm();
 	press(vm, "space");
@@ -214,4 +236,25 @@ test("f asks the PR fix agents for this pull request", async () => {
 	const ask = host.calls.find(c => c.cmd === "/bin/sh")!;
 	expect(ask.args[1]).toContain(".local/state/herdr-pr-autofix");
 	expect(ask.args.at(-1)).toBe(url(1000));
+});
+
+// #1002 has no review decision (its repo needs no review), as prFixture makes every third one.
+test("t merges a pull request in a repo that needs no review, and says why when GitHub blocks it", async () => {
+	const vm = await keyboardVm();
+	const poll = host.exec;
+	const contexts = { data: { repository: { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [] } } } }] } } } } };
+	host.exec = async (cmd, args) => {
+		if (cmd === "gh" && (args[3] ?? "").includes("contexts(first")) return { code: 0, stdout: JSON.stringify(contexts), stderr: "" };
+		if (cmd === "gh" && args[0] === "repo") return { code: 0, stdout: JSON.stringify({ squashMergeAllowed: true }), stderr: "" };
+		return poll(cmd, args);
+	};
+	press(vm, "down");
+	// BLOCKED: GitHub permits no merge yet.
+	press(vm, "t");
+	expect(host.toasts.at(-1).body).toBe("repo-2 #1002: a required check or review is missing.");
+	open.data.viewer.pullRequests.nodes[2].mergeStateStatus = "CLEAN";
+	await vm.mod.load(vm.cx());
+	press(vm, "t");
+	expect(await until(() => host.overlays.length > 0)).toBe(true);
+	expect(host.overlays.at(-1).props.command.name).toStartWith("t3-prs.merge:");
 });

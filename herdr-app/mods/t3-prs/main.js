@@ -2,8 +2,9 @@
 // CI state. A click opens the pull request in the browser. Refreshes every 5 seconds.
 // Keys (tmux-keys sends them while the sidebar lists show): `t3-prs.down` past the last space
 // takes the keyboard into this list, `t3-prs.up` from its first row gives it back to the pane,
-// `t3-prs.jump` (cmd-alt-p) goes into the list from anywhere, or back out of it, and `t3-prs.right`
-// (ctrl-d) goes back to the pane.
+// `t3-prs.jump` (cmd-alt-p) goes into the list from anywhere, or back out of it, `t3-prs.right`
+// (ctrl-d) goes back to the pane, and `t3-prs.left` (ctrl-a) from the leftmost pane comes back to
+// the row the list had.
 // In the list, the group headers are rows too. Up and Down move, Enter opens a pull request or
 // folds a header, `[` folds the group of the row, `]` opens it, `r` refreshes, Esc goes back. On an
 // open pull request, Space opens its menu at the row (Up, Down and Enter choose, Esc or Space
@@ -18,8 +19,9 @@
 // findings.
 // Terraform pull requests that Atlantis plans (an `atlantis/plan` status on the head commit) are
 // not merged: `t` comments `atlantis apply` (asks first), and Atlantis merges them after the apply.
-// Merge shows only on the conditions of the orchestrator's PR-ready notice: not a draft, approved,
-// mergeable, and mergeStateStatus CLEAN or HAS_HOOKS. It uses the first method the repo permits
+// Merge shows only when GitHub permits it now: not a draft, approved or in a repo that needs no
+// review (no review decision), mergeable, and mergeStateStatus CLEAN or HAS_HOOKS. Otherwise `t`
+// says why (see blocker). It uses the first method the repo permits
 // (squash, merge commit, rebase), with --match-head-commit, so a push after the poll stops it.
 // Approval: a green check after the number when the code owners of every changed file approved
 // (owners.js, against the base branch's CODEOWNERS and team members) and GitHub's review decision
@@ -97,12 +99,31 @@ const CI = { SUCCESS: "passed", FAILURE: "failed", ERROR: "failed", PENDING: "ru
 // The frame of a pull request that is ready to merge.
 const READY = "#4ade80";
 
-// The orchestrator's PR-ready conditions (herdr-pr-ready.ts): required checks passed, no conflicts.
-// An Atlantis pull request is ready when its plan passed (`atlantis`, see checkAtlantis): its merge
-// state stays BLOCKED until the apply, and the apply, not a merge, is what it needs.
+// When a pull request may merge now: the orchestrator's PR-ready conditions (herdr-pr-ready.ts),
+// required checks passed and no conflicts, and approved, or in a repo that needs no review (GitHub
+// then has no review decision). An Atlantis pull request may merge (apply) when its plan passed
+// (`atlantis`, see checkAtlantis): its merge state stays BLOCKED until the apply.
 const MERGE_STATES = { CLEAN: true, HAS_HOOKS: true };
-const mergeReady = (p) => !p.draft && p.decision === "APPROVED" && p.mergeable === "MERGEABLE"
-  && (p.atlantis === "planned" || (p.atlantis !== "unplanned" && MERGE_STATES[p.mergeState] === true));
+const MERGE_WHY = {
+  BLOCKED: "a required check or review is missing",
+  BEHIND: "its branch is behind the base branch",
+  UNSTABLE: "a check failed",
+  DIRTY: "it has conflicts with its base branch",
+  UNKNOWN: "GitHub is still checking whether it can merge",
+};
+// Why a pull request may not merge now, in a few words, or null when it may.
+function blocker(p) {
+  if (p.draft) return "it is a draft";
+  if (p.decision === "REVIEW_REQUIRED") return "it needs an approval";
+  if (p.decision === "CHANGES_REQUESTED") return "a reviewer asked for changes";
+  if (p.mergeable === "CONFLICTING") return "it has conflicts with its base branch";
+  if (p.mergeable !== "MERGEABLE") return "GitHub is still checking whether it can merge";
+  if (p.atlantis === "planned") return null;
+  if (p.atlantis === "unplanned") return "its Atlantis plan has not passed";
+  if (MERGE_STATES[p.mergeState]) return null;
+  return MERGE_WHY[p.mergeState] ?? `GitHub's merge state is ${p.mergeState}`;
+}
+const mergeReady = (p) => blocker(p) == null;
 // The head commit's status contexts, to tell an Atlantis pull request: one call, 1 point.
 const CONTEXTS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   pullRequest(number: $number) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
@@ -228,10 +249,12 @@ export default class PullRequests extends View {
     // is the pane that had the keyboard before; `resume` is the pull request whose dialog (merge,
     // close) a key opened, so that the list takes the keyboard back when the dialog confirms.
     // `menuFor` is the pull request whose Space menu is open, `menuAt` the menu's keyboard row.
+    // `last` is the row the keyboard left the list from, for Ctrl+a.
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     this.cursor = null;
     this.index = 0;
+    this.last = null;
     this.back = null;
     this.resume = null;
     this.menuFor = null;
@@ -257,6 +280,7 @@ export default class PullRequests extends View {
         if (c === "down") this.down();
         else if (c === "up") this.up();
         else if (c === "right") this.right();
+        else if (c === "left") alone(this.left(cx));
         else if (c === "jump") this.jump();
         else if (c === "refresh") alone(this.load(cx, true));
         else if (c.startsWith("close:")) {
@@ -334,12 +358,13 @@ export default class PullRequests extends View {
     if (i >= 0) this.scroll.scroll_to_item(i);
   }
 
-  // Takes the keyboard into the list, on its first pull request (on its first header when every
-  // group is folded).
-  enter() {
+  // Takes the keyboard into the list, on the row `key` names, else on its first pull request (on
+  // its first header when every group is folded).
+  enter(key = null) {
     const list = this.entries();
+    const at = list.findIndex((e) => e.key === key);
     this.back = focused()?.pane ?? null;
-    this.move(list, Math.max(0, list.findIndex((e) => e.pr)));
+    this.move(list, at >= 0 ? at : Math.max(0, list.findIndex((e) => e.pr)));
     this.handle.focus();
   }
 
@@ -377,6 +402,7 @@ export default class PullRequests extends View {
   }
 
   leave() {
+    this.last = this.cursor;
     this.cursor = null;
     this.resume = null;
     this.menuFor = null;
@@ -388,6 +414,20 @@ export default class PullRequests extends View {
   right() {
     if (this.active()) this.leave();
     else run("pane.go", { direction: "right" });
+  }
+
+  // Ctrl+a (through tmux-keys): the pane to the left. From the leftmost pane the focus stays where it
+  // is, and the keyboard comes into the list, on the row it left. Herdr shows the focus change of
+  // pane.go a moment later, so this waits before it looks.
+  async left(cx) {
+    if (this.active()) return;
+    const before = focused()?.pane;
+    run("pane.go", { direction: "left" });
+    await cx.sleep(50);
+    if (focused()?.pane === before && this.entries().length) {
+      this.enter(this.last);
+      cx.notify();
+    }
   }
 
   // A dialog that a key opened has confirmed: the list takes the keyboard back, on the same row.
@@ -424,7 +464,7 @@ export default class PullRequests extends View {
       this.menuAt = 0;
     }
     else if (k === "t" && !mergeReady(e.pr)) {
-      notify({ title: "Not ready to merge", body: `${e.pr.repo} #${e.pr.number} must be ready, approved, free of conflicts and pass its required checks (for Atlantis: its plan).`, level: "info" });
+      notify({ title: "Not ready to merge", body: `${e.pr.repo} #${e.pr.number}: ${blocker(e.pr)}.`, level: "info" });
     }
     else {
       const a = actions(e.pr).find((x) => x[3] === k);
@@ -513,7 +553,7 @@ export default class PullRequests extends View {
   // head commit.
   async askMerge(url, cx) {
     const p = (this.prs ?? []).find((q) => q.url === url);
-    if (!p || !mergeReady(p)) return notify({ title: "Merge stopped", body: `Not ready to merge any more: ${url}`, level: "error" });
+    if (!p || !mergeReady(p)) return notify({ title: "Merge stopped", body: p ? `${p.repo} #${p.number}: ${blocker(p)}.` : `Not in the list any more: ${url}`, level: "error" });
     let atlantis, method;
     try {
       atlantis = await this.atlantisOf(p);
@@ -546,7 +586,7 @@ export default class PullRequests extends View {
     const p = (this.prs ?? []).find((q) => q.url === url);
     const name = p ? `${p.fullRepo}#${p.number}` : url;
     let body = null;
-    if (!p || !mergeReady(p)) body = `Not ready to merge any more: ${name}`;
+    if (!p || !mergeReady(p)) body = p ? `${name}: ${blocker(p)}` : `Not in the list any more: ${name}`;
     else if (p.head !== head) body = `New commits on ${name} since the confirmation; open the menu again`;
     if (body) return notify({ title: "Merge stopped", body, level: "error" });
     try {
@@ -736,7 +776,7 @@ export default class PullRequests extends View {
   async checkAtlantis(cx) {
     const found = new Map();
     await Promise.all((this.prs ?? []).map((p) => {
-      if (p.draft || p.decision !== "APPROVED" || p.mergeable !== "MERGEABLE" || MERGE_STATES[p.mergeState]) return null;
+      if (p.draft || p.decision === "REVIEW_REQUIRED" || p.decision === "CHANGES_REQUESTED" || p.mergeable !== "MERGEABLE" || MERGE_STATES[p.mergeState]) return null;
       if (this.atlantis.get(p.url)?.key === atlantisKey(p)) return null;
       return this.once(`atlantis ${p.url}`, async () => {
         try {
@@ -784,7 +824,9 @@ export default class PullRequests extends View {
   // list shows the same lines (all but the first: the row shows its title).
   about(p) {
     const review = this.approval(p);
-    const ready = !p.draft && review?.state === "approved" && (p.ci === "passed" || p.ci == null);
+    // Ready to merge: the code owners approved, or the repo needs no review and GitHub permits it.
+    const ready = !p.draft && (p.ci === "passed" || p.ci == null)
+      && (review?.state === "approved" || (p.decision == null && !review && mergeReady(p)));
     const talk = this.talk(p);
     const lines = [`${p.repo} #${p.number}: ${p.title}`, ready ? "Ready to merge" : null, review?.text, talk?.text].filter(Boolean);
     return { review, ready, talk, lines };
