@@ -13,7 +13,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { theme, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { agentTool, shareWatch, type StartWatch } from "../tools/herdr.ts";
 
 const START_MS = 60_000;
@@ -222,6 +222,8 @@ export default function herdrWatch(pi: ExtensionAPI) {
 			ui.setWidget(WIDGET, undefined);
 			return;
 		}
+		// omp 19.4 no longer exports `theme`; the UI's getter follows theme switches.
+		const theme = ui.theme;
 		const rows = [...watches.values()].map(w => {
 			const mark =
 				w.phase === "blocked"
