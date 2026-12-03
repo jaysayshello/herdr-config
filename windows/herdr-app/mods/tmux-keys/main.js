@@ -10,6 +10,9 @@ import { appHome, exec, focused, hc, home, layout, nextCommand, notify, run, set
 //   nav-up|nav-down          Ctrl+w/s: the previous/next space in the sidebar's order; past the last
 //                            space, down into the Pull requests list (t3-prs), but only while that list shows
 //   space-prev|space-next    Ctrl+Shift+PgUp/PgDn: the previous/next space in the sidebar's order (t3-prs runs these too)
+//   prs                      Ctrl+Shift+g: into the Pull requests list (t3-prs) from anywhere, or back out
+//   right                    Ctrl+d: from the Pull requests list (t3-prs) back to the pane; elsewhere the pane to the right
+//   left                     Ctrl+a: the pane to the left; from the leftmost pane, into the Pull requests list (t3-prs)
 //   orchestrator             Ctrl+f: the space named "orchestrator" (by name: ids change after a restart)
 //   pin[:<space>]            Ctrl+space p: pin / unpin the space (the active one without a name)
 //   section:<S>[:<space>]    Ctrl+space o (S = Operational): move the space into sidebar section S, or out
@@ -124,6 +127,12 @@ export default class TmuxKeys extends View {
           else if (c === "nav-up") prsShown() ? run("t3-prs.up") : step(-1);
           else if (c === "space-next") step(1);
           else if (c === "space-prev") step(-1);
+          else if (c === "prs") {
+            if (prsShown()) run("t3-prs.jump");
+            else notify({ title: "The Pull requests list is hidden", body: "Show the sidebar (ctrl-shift-b) with its lists, then press ctrl-shift-g again.", level: "info" });
+          }
+          else if (c === "right") prsShown() ? run("t3-prs.right") : run("pane.go", { direction: "right" });
+          else if (c === "left") prsShown() ? run("t3-prs.left") : run("pane.go", { direction: "left" });
           else if (c === "orchestrator") orchestrator();
           else if (c === "pin" || c.startsWith("pin:")) {
             const name = c.slice(4) || activeName();

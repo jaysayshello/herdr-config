@@ -290,7 +290,8 @@ plugin({
 			exports: {
 				h_flex: factory("h_flex"), v_flex: factory("v_flex"), Popover: factory("popover"), Input: factory("input"), InputState: factory("input-state"),
 				HoverCard: { new: (id: string) => element("hovercard").id(id) },
-				Popup: { new: (id: string, trigger: unknown) => element("popup").id(id).trigger(trigger) },
+				// The Markdown (or HTML) text is kept as the node's src, so a test can read it.
+				TextView: { markdown: (id: string, md: string) => element("textview", md).id(id), html: (id: string, html: string) => element("textview", html).id(id) },
 				ScrollHandle: { new: () => ({ scroll_to_item: (i: number) => void host.scrolls.push(i), release: () => true }) },
 			},
 		}));

@@ -1,13 +1,28 @@
 // Your open pull requests on GitHub (through `gh`), in Ready and Draft groups, each with its
 // CI state. A click opens the pull request in the browser. Refreshes every 5 seconds.
 // Keys (tmux-keys sends them while the sidebar lists show): `t3-prs.down` past the last space
-// takes the keyboard into this list, `t3-prs.up` from its first row gives it back to the pane.
-// In the list: Enter opens, Esc leaves. Right-click a row: copy it for Slack (the `slackpr` zsh
-// function), move it to Ready or to Draft (`gh pr ready`, `--undo`: only the draft state
-// changes), merge it when it is ready (asks first), or close it (asks first; the confirm dialog
-// sends `t3-prs.close`).
-// Merge shows only on the conditions of the orchestrator's PR-ready notice: not a draft, approved,
-// mergeable, and mergeStateStatus CLEAN or HAS_HOOKS. It uses the first method the repo permits
+// takes the keyboard into this list, `t3-prs.up` from its first row gives it back to the pane,
+// `t3-prs.jump` (ctrl-shift-g) goes into the list from anywhere, or back out of it, `t3-prs.right`
+// (ctrl-d) goes back to the pane, and `t3-prs.left` (ctrl-a) from the leftmost pane comes back to
+// the row the list had.
+// In the list, the group headers are rows too. Up and Down move, Enter opens a pull request or
+// folds a header, `[` folds the group of the row, `]` opens it, `r` refreshes, Esc goes back. Space
+// opens a quick view of the row's pull request in the middle of the window: its title,
+// description and changed files (see preview). Each action has a key, in the list and in the
+// quick view: `c` copies it for Slack, `d` moves it to Ready or to Draft, `t` merges it (asks
+// first), `f` asks for a fix agent, `x` closes it (asks first). The foot of the list shows the keys
+// of the row and what its tooltip says.
+// Right-click a row for a menu of the same actions. Copy for Slack puts "[`repo`] title: url" on the clipboard,
+// as the `slackpr` zsh function does on macOS. Ready and Draft (`gh pr ready`, `--undo`: only the
+// draft state changes) move the row at once, before gh answers. Close asks first; the confirm
+// dialog sends `t3-prs.close`. Fix writes the url to the request file of the orchestrator's PR fix
+// agents (herdr-pr-autofix.ts, in WSL), which starts an agent for its Compass, Semgrep and other
+// bot findings. It takes only pull requests of gh's active account.
+// Terraform pull requests that Atlantis plans (an `atlantis/plan` status on the head commit) are
+// not merged: `t` comments `atlantis apply` (asks first), and Atlantis merges them after the apply.
+// Merge shows only when GitHub permits it now: not a draft, approved or in a repo that needs no
+// review (no review decision), mergeable, and mergeStateStatus CLEAN or HAS_HOOKS. Otherwise `t`
+// says why (see blocker). It uses the first method the repo permits
 // (squash, merge commit, rebase), with --match-head-commit, so a push after the poll stops it.
 // Approval: a green check after the number when the code owners of every changed file approved
 // (owners.js, against the base branch's CODEOWNERS and team members) and GitHub's review decision
@@ -19,7 +34,7 @@
 // dim when you saw them all. Opening the PR (click or Enter) marks them seen.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
 import { exec, theme, props, run, shared, spaces, focused, nextCommand, notify, openOverlay, closeOverlay } from "herdr";
 import { checkCodeOwners } from "./owners.js";
 import { fetchComments, summarize } from "./comments.js";
@@ -85,81 +100,274 @@ const CI = { SUCCESS: "passed", FAILURE: "failed", ERROR: "failed", PENDING: "ru
 // The frame of a pull request that is ready to merge.
 const READY = "#4ade80";
 
-// The orchestrator's PR-ready conditions (herdr-pr-ready.ts): required checks passed, no conflicts.
+// When a pull request may merge now: the orchestrator's PR-ready conditions (herdr-pr-ready.ts),
+// required checks passed and no conflicts, and approved, or in a repo that needs no review (GitHub
+// then has no review decision). An Atlantis pull request may merge (apply) when its plan passed
+// (`atlantis`, see checkAtlantis): its merge state stays BLOCKED until the apply.
 const MERGE_STATES = { CLEAN: true, HAS_HOOKS: true };
-const mergeReady = (p) => !p.draft && p.decision === "APPROVED" && p.mergeable === "MERGEABLE" && MERGE_STATES[p.mergeState] === true;
+const MERGE_WHY = {
+  BLOCKED: "a required check or review is missing",
+  BEHIND: "its branch is behind the base branch",
+  UNSTABLE: "a check failed",
+  DIRTY: "it has conflicts with its base branch",
+  UNKNOWN: "GitHub is still checking whether it can merge",
+};
+// Why a pull request may not merge now, in a few words, or null when it may.
+function blocker(p) {
+  if (p.draft) return "it is a draft";
+  if (p.decision === "REVIEW_REQUIRED") return "it needs an approval";
+  if (p.decision === "CHANGES_REQUESTED") return "a reviewer asked for changes";
+  if (p.mergeable === "CONFLICTING") return "it has conflicts with its base branch";
+  if (p.mergeable !== "MERGEABLE") return "GitHub is still checking whether it can merge";
+  if (p.atlantis === "planned") return null;
+  if (p.atlantis === "unplanned") return "its Atlantis plan has not passed";
+  if (MERGE_STATES[p.mergeState]) return null;
+  return MERGE_WHY[p.mergeState] ?? `GitHub's merge state is ${p.mergeState}`;
+}
+const mergeReady = (p) => blocker(p) == null;
+// The head commit's status contexts, to tell an Atlantis pull request: one call, 1 point.
+const CONTEXTS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $number) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
+    nodes { ... on StatusContext { context state } } } } } } } } } }`;
+// What an Atlantis check depends on: a new head commit, a check that ends or a new merge state.
+const atlantisKey = (p) => JSON.stringify([p.head, p.ci, p.mergeState, p.decision]);
+// What the quick view shows that the poll does not read: one call when the keyboard lands on a row.
+const DETAILS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $number) { body additions deletions changedFiles files(first: 100) { nodes { path additions deletions } } } } }`;
+// { body, additions, deletions, changed, files } of a pull request, read as its own account.
+async function fetchDetails(p) {
+  const [, , , owner, name] = p.url.split("/");
+  const pr = (await gql(DETAILS, { owner, name, number: p.number }, p.account)).repository.pullRequest;
+  return { body: pr.body ?? "", additions: pr.additions, deletions: pr.deletions, changed: pr.changedFiles, files: pr.files.nodes };
+}
 // Merge methods in the order to use them, as `gh repo view --json` names them and `gh pr merge` takes them.
 const METHODS = [["squashMergeAllowed", "squash", "Squash merge"], ["mergeCommitAllowed", "merge", "Merge commit"], ["rebaseMergeAllowed", "rebase", "Rebase merge"]];
 
+// Copy for Slack: what ~/.zshrc's slackpr copies on macOS, "[`repo`] title: url", put on the
+// clipboard by PowerShell. -EncodedCommand keeps quotes in titles out of argument quoting.
+async function copyForSlack(p) {
+  const text = `[\`${p.repo}\`] ${p.title}: ${p.url}`;
+  const r = await exec("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    encodePs(`Set-Clipboard -Value '${text.replace(/'/g, "''")}'`)]);
+  if (r.code === 0) notify({ title: "Copied for Slack", body: text, level: "success" });
+  else notify({ title: "Copy for Slack failed", body: (r.stderr || r.stdout).trim(), level: "error" });
+}
+
+// Asks the orchestrator's PR fix agents (herdr-pr-autofix.ts, in WSL) for an agent on this pull
+// request: one line in the request file that the extension watches.
+async function askFix(p) {
+  const r = await exec("sh", ["-c", 'd="$HOME/.local/state/herdr-pr-autofix" && mkdir -p "$d" && printf "%s\\n" "$1" >> "$d/requests"', "sh", p.url], { on: GH_ON });
+  if (r.code === 0) notify({ title: "Fix agent asked", body: `${p.repo} #${p.number}: the orchestrator starts it in the reviewers space.`, level: "success" });
+  else notify({ title: "Could not ask for a fix agent", body: (r.stderr || r.stdout).trim() || `sh exited with ${r.code}`, level: "error" });
+}
+
+// Asks before a close; the dialog sends `t3-prs.close:<url>`.
+function askClose(p) {
+  openOverlay({
+    mod: "confirm", kind: "dialog", width: 420, height: 170,
+    props: { title: "Close pull request?", detail: `${p.repo} #${p.number}: ${p.title}`, command: { name: `t3-prs.close:${p.url}` } },
+  });
+}
+
+// The actions on a pull request, in menu order: [id, icon, label, key]. The right-click menu, the
+// quick view and the keys of the list all use these.
+function actions(p) {
+  return [
+    ["copy", "copy", "Copy for Slack", "c"],
+    p.draft ? ["ready", "pr-ready", "Move to Ready", "d"] : ["draft", "pr-draft", "Move to Draft", "d"],
+    ...(mergeReady(p) ? [["merge", "pr-merged", p.atlantis === "planned" ? "Apply with Atlantis…" : "Merge…", "t"]] : []),
+    ["fix", "wrench", "Fix findings", "f"],
+    ["close", "pr-closed", "Close pull request…", "x"],
+  ];
+}
+
+// Runs an action from any copy of the mod. The ones that change the list go to the main copy as
+// commands; merge and close ask first.
+function act(id, p) {
+  if (id === "copy") copyForSlack(p);
+  else if (id === "ready" || id === "draft") run(`t3-prs.${id}:${p.url}`);
+  else if (id === "merge") run(`t3-prs.ask-merge:${p.url}`);
+  else if (id === "fix") askFix(p);
+  else if (id === "close") askClose(p);
+}
+
+// The rows of a pull request's right-click menu, each with its key.
+function menuRows(t, p, choose) {
+  return actions(p).map(([id, icon, label, key]) => h_flex()
+    .id(id).h(30).px(8).gap(8).rounded(8).items_center().flex_none()
+    .text_color(id === "close" ? t.ansi1 : t.foreground)
+    .hover((s) => s.bg(t.hover))
+    .on_click(() => choose(id))
+    .child(svg(`mods/t3-prs/${icon}.svg`).size(14).flex_none())
+    .child(div().flex_1().child(label))
+    .child(div().flex_none().text_size(11).text_color(t.dim).child(key)));
+}
+
+// The keys of a pull request's actions, as the foot of the list and the quick view name them.
+const actionKeys = (p) => actions(p).map(([id, , , key]) => `${key} ${id === "merge" && p.atlantis === "planned" ? "apply" : id}`);
+
 export default class PullRequests extends View {
   init(_props, cx) {
-    // The right-click menu is this mod as a popup: it only draws.
+    // The right-click menu is this mod as a popup: it only draws. The quick view is this mod as a
+    // dialog: it reads what it lacks and handles its keys.
     if (props()?.menu) return;
+    if (props()?.preview) return this.initPreview(cx);
     this.prs = JSON.parse(localStorage.getItem("prs") ?? "null");
     this.error = null;
-    this.loading = false;
+    // The poll that runs, and whether a load asked for another one while it ran (see load).
+    this.running = null;
+    this.again = false;
     this.manual = false;
     this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}");
     // url -> { key, result } of the last code owner check (see checkApprovals).
     this.approvals = new Map();
+    // url -> { key, state } of the last Atlantis check (see checkAtlantis).
+    this.atlantis = new Map();
+    // url -> { draft } of a move to Ready or Draft that GitHub may not show yet (see setDraft).
+    this.pending = new Map();
     // repo -> { flag, label } of its merge method (see mergeMethod), for as long as this copy runs.
     this.methods = new Map();
     // url -> { key, list } of people's comments (see checkComments); url -> ISO time of the last open.
     this.comments = new Map();
     this.seen = JSON.parse(localStorage.getItem("seen") ?? "{}");
-    // The keyboard row: a pull request's url, while this list holds the keyboard; `back` is the
-    // pane that had it before.
+    // The keyboard row: the key of an entry (see entries()) while this list holds the keyboard, and
+    // its index, so a row that goes (a closed pull request) leaves the cursor in its place. `back`
+    // is the pane that had the keyboard before; `resume` is the pull request whose dialog (merge,
+    // close) a key opened, so that the list takes the keyboard back when the dialog confirms.
+    // `quick` keeps the quick view's reads (see details).
+    // `last` is the row the keyboard left the list from, for Ctrl+a.
     this.handle = cx.focus_handle();
+    this.scroll = ScrollHandle.new();
     this.cursor = null;
+    this.index = 0;
+    this.last = null;
     this.back = null;
+    this.resume = null;
+    this.quick = new Map();
     cx.spawn(async (cx) => {
       for (;;) {
-        await this.load(cx);
+        // One poll that throws must not end the loop: the list would then stay as it is until Herdr
+        // restarts. A replaced or closed build still ends here, at its cx.sleep.
+        try {
+          await this.load(cx);
+        } catch (e) {
+          this.error = String(e?.message ?? e);
+        }
         await cx.sleep(EVERY);
       }
     });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
+        // An action that waits for gh runs on its own, so that the next command (Ctrl+w/s, another
+        // action) does not wait for it. It redraws with this task's cx, which lasts.
+        const alone = (job) => job.catch((e) => notify({ title: `Pull requests: ${c}`, body: String(e?.message ?? e), level: "error" }));
         if (c === "down") this.down();
         else if (c === "up") this.up();
-        else if (c.startsWith("close:")) await this.close(c.slice(6), cx);
-        else if (c.startsWith("ready:")) await this.setDraft(c.slice(6), false, cx);
-        else if (c.startsWith("draft:")) await this.setDraft(c.slice(6), true, cx);
-        else if (c.startsWith("ask-merge:")) await this.askMerge(c.slice(10));
-        else if (c.startsWith("merge:")) {
-          const [head, ...url] = c.slice(6).split(":");
-          await this.merge(head, url.join(":"), cx);
+        else if (c === "right") this.right();
+        else if (c === "left") alone(this.left(cx));
+        else if (c === "jump") this.jump();
+        // From the quick view: open its pull request, and give the keyboard back to the list.
+        else if (c.startsWith("open:")) this.open(c.slice(5));
+        else if (c === "back") {
+          if (this.cursor != null) this.handle.focus();
         }
+        else if (c === "refresh") alone(this.load(cx, true));
+        else if (c.startsWith("close:")) {
+          this.comeBack(c.slice(6));
+          alone(this.close(c.slice(6), cx));
+        }
+        else if (c.startsWith("ready:")) alone(this.setDraft(c.slice(6), false, cx));
+        else if (c.startsWith("draft:")) alone(this.setDraft(c.slice(6), true, cx));
+        else if (c.startsWith("ask-merge:")) alone(this.askMerge(c.slice(10), cx));
+        else if (c.startsWith("merge:") || c.startsWith("apply:")) {
+          const [kind, head, ...url] = c.split(":");
+          this.comeBack(url.join(":"));
+          alone(kind === "merge" ? this.merge(head, url.join(":"), cx) : this.apply(head, url.join(":"), cx));
+        }
+        else if (c.startsWith("fold:")) this.fold(c.slice(5));
         cx.notify();
       }
     });
   }
 
-  // The pull requests in the order they show (folded groups skipped).
-  visible() {
+  // The groups that have pull requests, in the order they show.
+  groups() {
     const prs = this.prs ?? [];
-    return [...prs.filter((p) => !p.draft && !this.folded.ready), ...prs.filter((p) => p.draft && !this.folded.draft)];
+    return [
+      { id: "ready", label: "Ready", members: prs.filter((p) => !p.draft) },
+      { id: "draft", label: "Draft", members: prs.filter((p) => p.draft) },
+    ].filter((g) => g.members.length);
+  }
+
+  // The rows in the order they show, which are also the keyboard's stops: each group's header
+  // (key "group:<id>"), then its pull requests (key: the url) unless the group is folded.
+  // Entry i is child i of the list, so the list can scroll to it.
+  entries() {
+    return this.groups().flatMap((g) => [
+      { key: `group:${g.id}`, group: g.id, label: g.label, count: g.members.length },
+      ...(this.folded[g.id] ? [] : g.members.map((p) => ({ key: p.url, group: g.id, pr: p }))),
+    ]);
+  }
+
+  fold(id) {
+    this.folded[id] = !this.folded[id];
+    localStorage.setItem("folded", JSON.stringify(this.folded));
   }
 
   active() {
     return this.cursor != null && this.handle.is_focused();
   }
 
+  // The keyboard row's place in entries(): the entry `cursor` names or, when that one went (a
+  // closed pull request), the entry now in its place.
+  spot() {
+    const list = this.entries();
+    let i = list.findIndex((e) => e.key === this.cursor);
+    if (i < 0 && list.length) {
+      i = Math.min(this.index, list.length - 1);
+      this.cursor = list[i].key;
+      this.index = i;
+    }
+    return { list, i };
+  }
+
+  move(list, i) {
+    this.cursor = list[i].key;
+    this.index = i;
+    this.scroll.scroll_to_item(i);
+    if (list[i].pr) this.details(list[i].pr).catch(() => {});
+  }
+
+  // Keeps the keyboard's row in view after it moved to another group.
+  reveal() {
+    if (!this.active()) return;
+    const { i } = this.spot();
+    this.index = Math.max(i, 0);
+    if (i >= 0) this.scroll.scroll_to_item(i);
+  }
+
+  // Takes the keyboard into the list, on the row `key` names, else on its first pull request (on
+  // its first header when every group is folded).
+  enter(key = null) {
+    const list = this.entries();
+    const at = list.findIndex((e) => e.key === key);
+    this.back = focused()?.pane ?? null;
+    this.move(list, at >= 0 ? at : Math.max(0, list.findIndex((e) => e.pr)));
+    this.handle.focus();
+  }
+
   down() {
-    const list = this.visible();
     if (this.active()) {
-      const i = list.findIndex((p) => p.url === this.cursor);
-      this.cursor = (list[i + 1] ?? list[i] ?? list[0])?.url ?? null;
+      const { list, i } = this.spot();
+      if (i + 1 < list.length) this.move(list, i + 1);
       return;
     }
     this.cursor = null;
     // The last space as the sidebar lists them (t3-spaces), which is not always the last made.
     const sp = spaces(), order = shared("space.order")?.rows ?? sp.map((s) => s.id);
-    if (list.length && order.at(-1) === sp.find((s) => s.active)?.id) {
-      this.back = focused()?.pane ?? null;
-      this.cursor = list[0].url;
-      this.handle.focus();
+    if (this.entries().length && order.at(-1) === sp.find((s) => s.active)?.id) {
+      this.enter();
     } else {
       run("tmux-keys.space-next");
     }
@@ -170,16 +378,156 @@ export default class PullRequests extends View {
       this.cursor = null;
       return run("tmux-keys.space-prev");
     }
-    const list = this.visible();
-    const i = list.findIndex((p) => p.url === this.cursor);
+    const { list, i } = this.spot();
     if (i <= 0) this.leave();
-    else this.cursor = list[i - 1].url;
+    else this.move(list, i - 1);
+  }
+
+  // ctrl-shift-g (through tmux-keys): into the list from anywhere, or back out of it.
+  jump() {
+    if (this.active()) this.leave();
+    else if (this.entries().length) this.enter();
+    else notify({ title: "No pull requests to go to", body: this.error ?? (this.prs == null ? "They are still loading." : "The list is empty."), level: "info" });
   }
 
   leave() {
+    this.last = this.cursor;
     this.cursor = null;
+    this.resume = null;
     if (this.back) run("pane.focus", { pane: this.back });
     this.back = null;
+  }
+
+  // Ctrl+d (through tmux-keys): from the list back to the pane, as Esc; elsewhere the pane to the right.
+  right() {
+    if (this.active()) this.leave();
+    else run("pane.go", { direction: "right" });
+  }
+
+  // Ctrl+a (through tmux-keys): the pane to the left. From the leftmost pane the focus stays where it
+  // is, and the keyboard comes into the list, on the row it left. Herdr shows the focus change of
+  // pane.go a moment later, so this waits before it looks.
+  async left(cx) {
+    if (this.active()) return;
+    const before = focused()?.pane;
+    run("pane.go", { direction: "left" });
+    await cx.sleep(50);
+    if (focused()?.pane === before && this.entries().length) {
+      this.enter(this.last);
+      cx.notify();
+    }
+  }
+
+  // A dialog that a key opened has confirmed: the list takes the keyboard back, on the same row.
+  comeBack(url) {
+    if (this.resume !== url) return;
+    this.resume = null;
+    if (this.cursor != null) this.handle.focus();
+  }
+
+  // A key while the list holds the keyboard. False when it is not a key of the list, so that it
+  // goes on to Herdr's own keys.
+  key(k) {
+    const { list, i } = this.spot();
+    const e = list[i];
+    if (k === "down") this.down();
+    else if (k === "up") this.up();
+    else if (k === "escape") this.leave();
+    else if (k === "r") run("t3-prs.refresh");
+    else if (!e) return false;
+    else if (k === "[" || k === "]" || ((k === "enter" || k === "space") && !e.pr)) {
+      const fold = k === "[" || (k !== "]" && !this.folded[e.group]);
+      if (fold !== Boolean(this.folded[e.group])) this.fold(e.group);
+      // A folded group's rows are gone: the cursor goes to its header.
+      if (fold) {
+        const now = this.entries();
+        this.move(now, now.findIndex((x) => x.key === `group:${e.group}`));
+      }
+    }
+    else if (k === "enter") this.open(e.pr.url);
+    else if (!e.pr) return false;
+    else if (k === "space") this.preview(e.pr);
+    else if (k === "t" && !mergeReady(e.pr)) {
+      notify({ title: "Not ready to merge", body: `${e.pr.repo} #${e.pr.number}: ${blocker(e.pr)}.`, level: "info" });
+    }
+    else {
+      const a = actions(e.pr).find((x) => x[3] === k);
+      if (!a) return false;
+      this.pick(a[0], e.pr);
+    }
+    return true;
+  }
+
+  // An action on the keyboard's pull request, from its key.
+  pick(id, p) {
+    if (id === "merge" || id === "close") this.resume = p.url;
+    act(id, p);
+  }
+
+  // The quick view's details of a pull request, read once per updatedAt and shared by the asks
+  // that come while the read runs. The list reads them when the keyboard lands on a row, so that
+  // Space shows them at once.
+  details(p) {
+    const had = this.quick.get(p.url);
+    if (had && had.key === p.updated) return had.job;
+    const entry = { key: p.updated, data: null, job: null };
+    entry.job = fetchDetails(p).then((data) => (entry.data = data));
+    entry.job.catch(() => this.quick.get(p.url) === entry && this.quick.delete(p.url));
+    this.quick.set(p.url, entry);
+    return entry.job;
+  }
+
+  // Space: the quick view of a pull request, a dialog in the middle of the window. It gets the
+  // details the list already read, and reads them itself when they have not come yet.
+  preview(p) {
+    openOverlay({
+      mod: "t3-prs", kind: "dialog", width: 0.6, height: 0.75,
+      props: { preview: p, details: this.quick.get(p.url)?.data ?? null },
+    });
+  }
+
+  // The quick view (props().preview): it takes the keyboard, and reads the details when the list
+  // had none yet.
+  initPreview(cx) {
+    this.p = props().preview;
+    this.data = props().details;
+    this.err = null;
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    if (this.data) return;
+    cx.spawn(async (cx) => {
+      try {
+        this.data = await fetchDetails(this.p);
+      } catch (e) {
+        this.err = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  // The quick view's keys: Esc or Space closes it, Enter opens the pull request, and an action's
+  // key closes it and runs the action. Closing gives the keyboard back to the list.
+  previewKey(k) {
+    const p = this.p;
+    const shut = () => {
+      closeOverlay(props().overlay);
+      run("t3-prs.back");
+    };
+    if (k === "escape" || k === "space") shut();
+    else if (k === "enter") {
+      shut();
+      run(`t3-prs.open:${p.url}`);
+    }
+    else if (k === "t" && !mergeReady(p)) {
+      notify({ title: "Not ready to merge", body: `${p.repo} #${p.number}: ${blocker(p)}.`, level: "info" });
+    }
+    else {
+      const a = actions(p).find((x) => x[3] === k);
+      if (!a) return false;
+      shut();
+      act(a[0], p);
+    }
+    return true;
   }
 
   async close(url, cx) {
@@ -190,15 +538,29 @@ export default class PullRequests extends View {
     await this.load(cx, true);
   }
 
-  // A click, not part of the poll: one `gh pr ready` call, then a poll at once moves the row.
+  // Moves the row at once, then asks gh. The row stays moved (`pending`) until a poll that started
+  // after gh's answer shows GitHub's own state; a failure moves it back.
   async setDraft(url, draft, cx) {
     const p = (this.prs ?? []).find((q) => q.url === url);
     const what = draft ? "Move to Draft" : "Move to Ready";
     if (!p) return notify({ title: `${what} failed`, body: `Not in the list any more: ${url}`, level: "error" });
+    const place = (d) => {
+      this.prs = this.prs.map((q) => (q.url === url ? { ...q, draft: d } : q));
+      this.reveal();
+      cx.notify();
+    };
+    const mine = { draft };
+    this.pending.set(url, mine);
+    place(draft);
     const r = await gh(["pr", "ready", String(p.number), "-R", p.fullRepo, ...(draft ? ["--undo"] : [])], p.account);
     if (r.code === 0) notify({ title: draft ? "Moved to Draft" : "Moved to Ready", body: `${p.repo} #${p.number}`, level: "success" });
-    else notify({ title: `${what} failed`, body: (r.stderr || r.stdout).trim() || `gh exited with ${r.code}`, level: "error" });
+    else {
+      notify({ title: `${what} failed`, body: (r.stderr || r.stdout).trim() || `gh exited with ${r.code}`, level: "error" });
+      if (this.pending.get(url) === mine) this.pending.delete(url);
+      place(p.draft);
+    }
     await this.load(cx, true);
+    if (this.pending.get(url) === mine) this.pending.delete(url);
   }
 
   // The first merge method the repo permits, read once per repo.
@@ -214,19 +576,32 @@ export default class PullRequests extends View {
     return this.methods.get(repo);
   }
 
-  // Merge is a click on a ready row; the dialog names the method and the head commit it merges.
-  async askMerge(url) {
+  // Merge (or apply) is a key or a click on a ready row. The Atlantis check runs again first, so a
+  // Terraform pull request is never merged before its apply. The dialog names what happens and the
+  // head commit.
+  async askMerge(url, cx) {
     const p = (this.prs ?? []).find((q) => q.url === url);
-    if (!p || !mergeReady(p)) return notify({ title: "Merge stopped", body: `Not ready to merge any more: ${url}`, level: "error" });
-    let method;
+    if (!p || !mergeReady(p)) return notify({ title: "Merge stopped", body: p ? `${p.repo} #${p.number}: ${blocker(p)}.` : `Not in the list any more: ${url}`, level: "error" });
+    let atlantis, method;
     try {
-      method = await this.mergeMethod(p.fullRepo, p.account);
+      atlantis = await this.atlantisOf(p);
+      if (atlantis === "none") method = await this.mergeMethod(p.fullRepo, p.account);
     } catch (e) {
       return notify({ title: "Merge failed", body: String(e.message ?? e), level: "error" });
     }
+    if (atlantis !== p.atlantis) {
+      this.prs = this.prs.map((q) => (q.url === url ? { ...q, atlantis } : q));
+      cx.notify();
+    }
+    if (atlantis === "unplanned") return notify({ title: "Not ready to apply", body: `${p.repo} #${p.number}: the Atlantis plan has not passed.`, level: "error" });
+    const apply = atlantis === "planned";
     openOverlay({
       mod: "confirm", kind: "dialog", width: 460, height: 190,
-      props: {
+      props: apply ? {
+        title: `Apply ${p.fullRepo}#${p.number}: ${p.title}?`,
+        detail: `Comments \`atlantis apply\` at commit ${p.head.slice(0, 7)}. Atlantis applies every plan, then merges the pull request when all of them pass.`,
+        command: { name: `t3-prs.apply:${p.head}:${p.url}` },
+      } : {
         title: `Merge ${p.fullRepo}#${p.number}: ${p.title}?`,
         detail: `${method.label} into ${p.base}, at commit ${p.head.slice(0, 7)}. A push after this stops the merge.`,
         command: { name: `t3-prs.merge:${p.head}:${p.url}` },
@@ -239,7 +614,7 @@ export default class PullRequests extends View {
     const p = (this.prs ?? []).find((q) => q.url === url);
     const name = p ? `${p.fullRepo}#${p.number}` : url;
     let body = null;
-    if (!p || !mergeReady(p)) body = `Not ready to merge any more: ${name}`;
+    if (!p || !mergeReady(p)) body = p ? `${name}: ${blocker(p)}` : `Not in the list any more: ${name}`;
     else if (p.head !== head) body = `New commits on ${name} since the confirmation; open the menu again`;
     if (body) return notify({ title: "Merge stopped", body, level: "error" });
     try {
@@ -253,15 +628,50 @@ export default class PullRequests extends View {
     await this.load(cx, true);
   }
 
-  // A poll redraws only when something changed, so the CI spinners keep turning undisturbed.
-  // Only a click on refresh turns the refresh icon.
+  // The confirmed apply of an Atlantis pull request: one `atlantis apply` comment. Atlantis answers
+  // on the pull request and merges it after the apply.
+  async apply(head, url, cx) {
+    const p = (this.prs ?? []).find((q) => q.url === url);
+    const name = p ? `${p.fullRepo}#${p.number}` : url;
+    if (!p) return notify({ title: "Apply stopped", body: `Not in the list any more: ${name}`, level: "error" });
+    if (p.head !== head) return notify({ title: "Apply stopped", body: `New commits on ${name} since the confirmation; open the menu again`, level: "error" });
+    const r = await gh(["pr", "comment", String(p.number), "-R", p.fullRepo, "--body", "atlantis apply"], p.account);
+    if (r.code === 0) notify({ title: "Apply asked", body: `${name}: Atlantis applies, then merges it.`, level: "success" });
+    else notify({ title: "Apply failed", body: (r.stderr || r.stdout).trim() || `gh exited with ${r.code}`, level: "error" });
+    await this.load(cx, true);
+  }
+
+  // One poll at a time. A load while a poll runs waits for it and then for one more poll, so what
+  // it shows started after the caller's change (a click's gh call). The follow-up reads run once,
+  // after the polls.
   async load(cx, manual = false) {
     if (manual) {
       this.manual = true;
       cx.notify();
     }
-    if (this.loading) return;
-    this.loading = true;
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    const job = this.running = (async () => {
+      try {
+        do {
+          this.again = false;
+          await this.fetch(cx);
+        } while (this.again);
+      } finally {
+        this.running = null;
+      }
+    })();
+    await job;
+    if (this.prs) await this.checkApprovals(cx);
+    if (this.prs) await this.checkComments(cx);
+    if (this.prs) await this.checkAtlantis(cx);
+  }
+
+  // A poll redraws only when something changed, so the CI spinners keep turning undisturbed.
+  // Only a click on refresh turns the refresh icon.
+  async fetch(cx) {
     const before = JSON.stringify([this.prs, this.error]);
     try {
       const found = new Map();
@@ -275,38 +685,39 @@ export default class PullRequests extends View {
         }
       }
       // One list across the accounts, most recently updated first, as each search sorts.
-      this.prs = [...found.values()].sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : -1)).map((p) => ({
-        number: p.number,
-        title: p.title,
-        draft: p.isDraft,
-        url: p.url,
-        repo: p.repository.name,
-        fullRepo: p.repository.nameWithOwner,
-        base: p.baseRefName,
-        head: p.headRefOid,
-        updated: p.updatedAt,
-        author: p.author?.login ?? "",
-        account: p.account,
-        decision: p.reviewDecision,
-        mergeable: p.mergeable,
-        mergeState: p.mergeStateStatus,
-        reviews: p.latestReviews.nodes.filter((v) => v.author).map((v) => ({ login: v.author.login, state: v.state })),
-        ci: CI[p.commits.nodes[0]?.commit.statusCheckRollup?.state] ?? null,
-      }));
+      this.prs = [...found.values()].sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : -1)).map((p) => {
+        const pr = {
+          number: p.number,
+          title: p.title,
+          draft: this.pending.get(p.url)?.draft ?? p.isDraft,
+          url: p.url,
+          repo: p.repository.name,
+          fullRepo: p.repository.nameWithOwner,
+          base: p.baseRefName,
+          head: p.headRefOid,
+          updated: p.updatedAt,
+          author: p.author?.login ?? "",
+          account: p.account,
+          decision: p.reviewDecision,
+          mergeable: p.mergeable,
+          mergeState: p.mergeStateStatus,
+          reviews: p.latestReviews.nodes.filter((v) => v.author).map((v) => ({ login: v.author.login, state: v.state })),
+          ci: CI[p.commits.nodes[0]?.commit.statusCheckRollup?.state] ?? null,
+        };
+        const a = this.atlantis.get(pr.url);
+        return a?.key === atlantisKey(pr) ? { ...pr, atlantis: a.state } : pr;
+      });
       // An account that failed says so; the others' pull requests still show.
       this.error = failed.length ? failed.join("; ") : null;
     } catch (e) {
       this.error = String(e.message ?? e);
     }
-    this.loading = false;
     const changed = JSON.stringify([this.prs, this.error]) !== before;
     if (changed && !this.error) localStorage.setItem("prs", JSON.stringify(this.prs));
     if (changed || this.manual) {
       this.manual = false;
       cx.notify();
     }
-    if (this.prs) await this.checkApprovals(cx);
-    if (this.prs) await this.checkComments(cx);
   }
 
   // Reads a pull request's comments again only when GitHub's updatedAt for it changed.
@@ -363,6 +774,37 @@ export default class PullRequests extends View {
     if (changed) cx.notify();
   }
 
+  // "planned" (an `atlantis/plan` status that passed), "unplanned" (one that did not pass yet) or
+  // "none" (no Atlantis on the head commit), read from GitHub now.
+  async atlantisOf(p) {
+    const [owner, name] = p.fullRepo.split("/");
+    const data = await gql(CONTEXTS, { owner, name, number: p.number }, p.account);
+    const nodes = data.repository.pullRequest.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+    const plan = nodes.find((n) => n.context === "atlantis/plan");
+    const state = !plan ? "none" : plan.state === "SUCCESS" ? "planned" : "unplanned";
+    this.atlantis.set(p.url, { key: atlantisKey(p), state });
+    return state;
+  }
+
+  // Tells the Atlantis pull requests among the approved, mergeable, blocked ones, so that their menu
+  // offers the apply: again only when the head commit, its checks or the merge state changed. A
+  // pull request that may merge already is checked when it merges (askMerge).
+  async checkAtlantis(cx) {
+    const found = new Map();
+    for (const p of this.prs ?? []) {
+      if (p.draft || p.decision === "REVIEW_REQUIRED" || p.decision === "CHANGES_REQUESTED" || p.mergeable !== "MERGEABLE" || MERGE_STATES[p.mergeState]) continue;
+      if (this.atlantis.get(p.url)?.key === atlantisKey(p)) continue;
+      try {
+        found.set(p.url, await this.atlantisOf(p));
+      } catch (e) {
+        // Not known: the row offers what the merge state allows, and the merge checks again.
+      }
+    }
+    if (!found.size) return;
+    this.prs = this.prs.map((p) => (found.has(p.url) && atlantisKey(p) === this.atlantis.get(p.url)?.key ? { ...p, atlantis: found.get(p.url) } : p));
+    cx.notify();
+  }
+
   // "approved", "partial" or null, with the words for the tooltip.
   approval(p) {
     const approvers = (p.reviews ?? []).filter((v) => v.state === "APPROVED" && v.login !== p.author).map((v) => v.login);
@@ -392,12 +834,22 @@ export default class PullRequests extends View {
     return box.accessibility_label("No checks").child(div().size(7).rounded_full().border(1.5).border_color(t.dim));
   }
 
+  // What a row's tooltip says, line by line, with the parts the row draws from. The foot of the
+  // list shows the same lines (all but the first: the row shows its title).
+  about(p) {
+    const review = this.approval(p);
+    // Ready to merge: the code owners approved, or the repo needs no review and GitHub permits it.
+    const ready = !p.draft && (p.ci === "passed" || p.ci == null)
+      && (review?.state === "approved" || (p.decision == null && !review && mergeReady(p)));
+    const talk = this.talk(p);
+    const lines = [`${p.repo} #${p.number}: ${p.title}`, ready ? "Ready to merge" : null, review?.text, talk?.text].filter(Boolean);
+    return { review, ready, talk, lines };
+  }
+
   row(t, p) {
     const on = this.active() && this.cursor === p.url;
-    const review = this.approval(p);
-    const ready = !p.draft && review?.state === "approved" && (p.ci === "passed" || p.ci == null);
-    const talk = this.talk(p);
-    const tip = [`${p.repo} #${p.number}: ${p.title}`, ready ? "Ready to merge" : null, review?.text, talk?.text].filter(Boolean).join("\n");
+    const { review, ready, talk, lines } = this.about(p);
+    const tip = lines.join("\n");
     return h_flex()
       .relative()
       .id(`pr-${p.repo}-${p.number}`)
@@ -422,7 +874,7 @@ export default class PullRequests extends View {
       .on_click((_e, cx) => { this.open(p.url); cx.notify(); })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "t3-prs", kind: "popup", width: 220, height: mergeReady(p) ? 150 : 120, props: { menu: p } });
+        openOverlay({ mod: "t3-prs", kind: "popup", width: 220, height: actions(p).length * 30 + 30, props: { menu: p } });
       })
       .child(this.mark(t, p.ci))
       .child(div().flex_none().text_color(on ? t.muted : t.dim).child(`#${p.number}`))
@@ -440,71 +892,92 @@ export default class PullRequests extends View {
 
   header(t, id, label, count, first) {
     const open = !this.folded[id];
+    const on = this.active() && this.cursor === `group:${id}`;
     return h_flex()
       .id(id)
       .px(8)
-      .when(!first, (el) => el.pt(8))
-      .h(first ? 22 : 30)
+      // A margin, not padding: the keyboard row's frame goes round the label only.
+      .when(!first, (el) => el.mt(8))
+      .h(22)
       .flex_none()
       .gap(4)
       .items_center()
+      .rounded(8)
+      .border(1).border_color("#00000000")
+      .when(on, (el) => el.bg(t.accent + "8c").border_color(t.accent))
       .text_size(11)
       .font_medium()
       // The cx from the click's own arguments: render()'s cx is no longer valid by the time
       // anyone clicks, and using it throws before the redraw is asked for.
       .on_click((_e, cx) => {
-        this.folded[id] = open;
-        localStorage.setItem("folded", JSON.stringify(this.folded));
+        this.fold(id);
         cx.notify();
       })
-      .child(div().text_color(t.dim).child(label))
-      .child(div().text_color(t.dim).child(String(count)))
+      .child(div().text_color(on ? t.foreground : t.dim).child(label))
+      .child(div().text_color(on ? t.muted : t.dim).child(String(count)))
       .child(div().flex_1())
       .when(!open, (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(12).flex_none().text_color(t.dim)));
   }
 
-  // The right-click menu of one pull request (props().menu).
+  // Under the list while it holds the keyboard: what the row's tooltip says, then the row's keys.
+  foot(t, e) {
+    const pr = e.pr ?? null;
+    const keys = !pr ? ["r refresh"] : ["Enter open", "Space view", ...actionKeys(pr), "r refresh"];
+    return v_flex().id("prs-keys").flex_none().px(16).py(6).gap(2).border_t(1).border_color(t.border).text_size(11)
+      .children((pr ? this.about(pr).lines.slice(1) : []).map((line) => div().text_color(t.muted).child(line)))
+      .child(div().text_color(t.dim).child(keys.join("  ·  ")));
+  }
+
+  // The right-click menu of one pull request (props().menu). Each item shows its key in the list.
   menu(t, p) {
-    const item = (id, icon, label, color, action) => h_flex()
-      .id(id).h(30).px(8).gap(8).rounded(8).items_center()
-      .text_color(color).hover((s) => s.bg(t.hover))
-      .on_click(() => { closeOverlay(props().overlay); action(); })
-      .child(svg(`mods/t3-prs/${icon}.svg`).size(14).flex_none())
-      .child(div().flex_1().child(label));
     return v_flex().w_full().p(4).bg(t.popover).text_size(13)
-      .child(item("copy", "copy", "Copy for Slack", t.foreground, async () => {
-        // Windows: what ~/.zshrc's slackpr copies on macOS, "[`repo`] title: url", put on the
-        // clipboard by PowerShell. -EncodedCommand keeps quotes in titles out of argument quoting.
-        const text = `[\`${p.repo}\`] ${p.title}: ${p.url}`;
-        const r = await exec("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-          encodePs(`Set-Clipboard -Value '${text.replace(/'/g, "''")}'`)]);
-        if (r.code === 0) notify({ title: "Copied for Slack", body: text, level: "success" });
-        else notify({ title: "Copy for Slack failed", body: (r.stderr || r.stdout).trim(), level: "error" });
-      }))
-      // Only the move that applies; the main copy runs it, so its list polls again.
-      .child(p.draft
-        ? item("ready", "pr-ready", "Move to Ready", t.foreground, () => run(`t3-prs.ready:${p.url}`))
-        : item("draft", "pr-draft", "Move to Draft", t.foreground, () => run(`t3-prs.draft:${p.url}`)))
-      // The main copy reads the merge method and asks to confirm.
-      .when(mergeReady(p), (el) => el.child(item("merge", "pr-merged", "Merge…", t.foreground, () => run(`t3-prs.ask-merge:${p.url}`))))
-      .child(item("close", "pr-closed", "Close pull request…", t.ansi1, () => openOverlay({
-        mod: "confirm", kind: "dialog", width: 420, height: 170,
-        props: { title: "Close pull request?", detail: `${p.repo} #${p.number}: ${p.title}`, command: { name: `t3-prs.close:${p.url}` } },
-      })));
+      .children(menuRows(t, p, (id) => {
+        closeOverlay(props().overlay);
+        act(id, p);
+      }));
+  }
+
+  // The quick view (props().preview): title, state and size, then the description and the files.
+  quickView(t) {
+    const p = this.p;
+    const d = this.data;
+    const size = d ? `${d.changed} ${d.changed === 1 ? "file" : "files"}  ·  +${d.additions}  −${d.deletions}`
+      : this.err ? `Could not load the details: ${this.err}` : "Loading…";
+    const keys = ["Enter open", ...actionKeys(p), "Esc close"];
+    return v_flex()
+      .id("pr-preview")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (!this.previewKey(e.keystroke)) return;
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .size_full().min_h(0).p(18).gap(12).bg(t.popover).text_size(13)
+      .child(v_flex().flex_none().gap(4)
+        .child(div().text_size(12).text_color(t.dim).child(`${p.repo} #${p.number}  ·  ${p.draft ? "Draft" : "Ready"}`))
+        .child(div().text_size(16).font_semibold().text_color(t.foreground).child(p.title))
+        .child(div().text_size(12).text_color(this.err ? t.ansi1 : t.muted).child(size)))
+      .child(v_flex().id("pr-preview-body").flex_1().min_h(0).gap(12).overflow_y_scrollbar()
+        .when(Boolean(d), (el) => el
+          .child(d.body.trim() ? TextView.markdown("pr-preview-text", d.body).selectable(true) : div().text_color(t.dim).child("No description."))
+          .child(div().pt(4).text_size(12).font_medium().text_color(t.muted).child(`Files changed (${d.changed})`))
+          .child(v_flex().gap(2).children(d.files.map((f, n) => h_flex().id(`pr-file-${n}`).gap(8).text_size(12)
+            .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.path))
+            .child(div().flex_none().text_color(t.ansi2).child(`+${f.additions}`))
+            .child(div().flex_none().text_color(t.ansi1).child(`−${f.deletions}`)))))
+          .when(d.changed > d.files.length, (el) => el.child(div().text_size(12).text_color(t.dim).child(`and ${d.changed - d.files.length} more`)))))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(keys.join("  ·  ")));
   }
 
   render(cx) {
     const t = theme();
     if (props()?.menu) return this.menu(t, props().menu);
+    if (props()?.preview) return this.quickView(t);
     const prs = this.prs ?? [];
-    const groups = [
-      { id: "ready", label: "Ready", members: prs.filter((p) => !p.draft) },
-      { id: "draft", label: "Draft", members: prs.filter((p) => p.draft) },
-    ].filter((g) => g.members.length);
-    const rows = groups.flatMap((g, i) => [
-      this.header(t, g.id, g.label, g.members.length, i === 0),
-      ...(this.folded[g.id] ? [] : g.members.map((p) => this.row(t, p))),
-    ]);
+    const active = this.active();
+    const { list, i } = active ? this.spot() : { list: this.entries(), i: -1 };
+    const rows = list.map((e, n) => !e.pr ? this.header(t, e.group, e.label, e.count, n === 0)
+      : this.row(t, e.pr));
     const note = this.error ? `Could not load pull requests: ${this.error}`
       : this.prs == null ? "Loading pull requests…"
       : prs.length === 0 ? "No open pull requests." : null;
@@ -513,12 +986,7 @@ export default class PullRequests extends View {
       .id("t3-prs-root")
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
-        if (!this.active()) return;
-        if (e.key === "enter") this.open(this.cursor);
-        else if (e.key === "escape") this.leave();
-        else if (e.key === "down") this.down();
-        else if (e.key === "up") this.up();
-        else return;
+        if (!this.active() || !this.key(e.keystroke)) return;
         cx.stop_propagation();
         cx.notify();
       })
@@ -542,9 +1010,11 @@ export default class PullRequests extends View {
           .role("button").accessibility_label("Refresh pull requests")
           .text_color(t.dim)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { this.load(cx, true); })
+          // A click's cx is valid only during the click, and load() awaits gh: give it a task cx.
+          .on_click((_e, cx) => { cx.spawn(async (cx) => this.load(cx, true)); })
           .child(svg("mods/t3-prs/refresh.svg").size(13).when(this.manual, (el) => el.spin(900)))))
       .when(Boolean(note), (el) => el.child(div().px(16).pb(4).text_size(12).text_color(this.error ? t.ansi1 : t.dim).child(note)))
-      .child(v_flex().id("prs-list").flex_1().min_h(0).px(8).overflow_y_scroll().children(rows));
+      .child(v_flex().id("prs-list").flex_1().min_h(0).px(8).overflow_y_scroll().track_scroll(this.scroll).children(rows))
+      .when(i >= 0, (el) => el.child(this.foot(t, list[i])));
   }
 }
