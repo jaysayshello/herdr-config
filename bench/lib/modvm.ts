@@ -44,6 +44,8 @@ export const host = {
 	panes: [] as any[],
 	focused: null as unknown,
 	layout: null as unknown,
+	// Values mods share (shared / setShared), as one Herdr window keeps them for all its mods.
+	shared: {} as Record<string, unknown>,
 	// Commands waiting for the mod's nextCommand(), and the mod's waiting nextCommand() calls.
 	commands: [] as string[],
 	waiters: [] as ((c: string) => void)[],
@@ -52,7 +54,7 @@ export const host = {
 };
 
 export function resetHost(mod = "") {
-	Object.assign(host, { mod, props: {}, calls: [], runs: [], toasts: [], overlays: [], closed: [], commands: [], waiters: [], idle: [], spaces: [], panes: [], focused: null, layout: null });
+	Object.assign(host, { mod, props: {}, calls: [], runs: [], toasts: [], overlays: [], closed: [], commands: [], waiters: [], idle: [], spaces: [], panes: [], focused: null, layout: null, shared: {} });
 	host.storage = new Map();
 	host.exec = async () => ({ code: 1, stdout: "", stderr: "modvm: no exec set" });
 }
@@ -253,9 +255,15 @@ export const herdr: Record<string, unknown> = {
 	home: () => process.env.HOME,
 	appHome: () => process.env.HERDR_APP_HOME,
 	checking: () => false,
-	shared: () => null,
+	shared: (key: string) => host.shared[key] ?? null,
+	setShared: (key: string, value: unknown) => {
+		host.shared[key] = value;
+		return null;
+	},
+	machines: () => [],
+	agents: () => [],
 };
-for (const name of "hc writeTextFile knownAgents pickFolder playSound machines agents setAgentOrder terminals layouts commands window setWindowTitle setBadge placement themes fonts updates presentUpdateNotes telemetry settings keys setShared".split(" "))
+for (const name of "hc writeTextFile knownAgents pickFolder playSound setAgentOrder terminals layouts commands window setWindowTitle setBadge placement themes fonts updates presentUpdateNotes telemetry settings keys".split(" "))
 	herdr[name] ??= (..._a: unknown[]) => undefined;
 
 class View {}

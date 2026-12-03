@@ -7,8 +7,9 @@ import { appHome, exec, focused, hc, home, layout, nextCommand, notify, run, set
 //   swap-left|down|up|right  Ctrl+h/j/k/l: (n)vim gets the key (tmux's is_vim), else swap the pane
 //   balance                  Ctrl+r: every pane in the tab gets an equal share
 //   new-space                Ctrl+n: a new space in ~/Projects (keys.json can't pass `folder`)
-//   nav-up|nav-down          Ctrl+w/s: the previous/next space; past the last space, down into the
-//                            Pull requests list (t3-prs), but only while that list shows
+//   nav-up|nav-down          Ctrl+w/s: the previous/next space in the sidebar's order; past the last
+//                            space, down into the Pull requests list (t3-prs), but only while that list shows
+//   space-prev|space-next    Ctrl+Shift+PgUp/PgDn: the previous/next space in the sidebar's order (t3-prs runs these too)
 //   orchestrator             Ctrl+f: the space named "orchestrator" (by name: ids change after a restart)
 //   pin[:<space>]            Ctrl+space p: pin / unpin the space (the active one without a name)
 //   section:<S>[:<space>]    Ctrl+space o (S = Operational): move the space into sidebar section S, or out
@@ -66,6 +67,18 @@ const prsShown = () => {
   return Boolean(find(root, "prs")) && !find(root, "sidebar")?.hidden && find(root, "sidebar-lists")?.active !== "inbox";
 };
 
+// The previous (-1) or next (1) space as the sidebar lists them ("space.order", from t3-spaces),
+// round at the ends. Spaces made since the sidebar last drew go last; a space it does not show
+// (in a folded group) is passed over. Without the active space in the list, Herdr's own order.
+function step(by) {
+  const sp = spaces(), { rows = [], known = [] } = shared("space.order") ?? {};
+  const ids = new Set(sp.map((s) => s.id)), seen = new Set(known);
+  const order = [...rows.filter((id) => ids.has(id)), ...sp.filter((s) => !seen.has(s.id)).map((s) => s.id)];
+  const i = order.indexOf(sp.find((s) => s.active)?.id);
+  if (i < 0) return run(by > 0 ? "space.next" : "space.prev");
+  run("space.select", { id: order[(i + by + order.length) % order.length] });
+}
+
 async function swapOrVim(direction) {
   const t = focused()?.terminal;
   const term = t && terminals().find((x) => x.address === t);
@@ -107,8 +120,10 @@ export default class TmuxKeys extends View {
           else if (c.startsWith("swap-")) await swapOrVim(c.slice(5));
           // Windows: new spaces open in WSL (machine "wsl", Ubuntu over local SSH).
           else if (c === "new-space") run("space.new", { machine: "wsl", folder: "/home/jay/Projects" });
-          else if (c === "nav-down") run(prsShown() ? "t3-prs.down" : "space.next");
-          else if (c === "nav-up") run(prsShown() ? "t3-prs.up" : "space.prev");
+          else if (c === "nav-down") prsShown() ? run("t3-prs.down") : step(1);
+          else if (c === "nav-up") prsShown() ? run("t3-prs.up") : step(-1);
+          else if (c === "space-next") step(1);
+          else if (c === "space-prev") step(-1);
           else if (c === "orchestrator") orchestrator();
           else if (c === "pin" || c.startsWith("pin:")) {
             const name = c.slice(4) || activeName();

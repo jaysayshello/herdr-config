@@ -376,6 +376,7 @@ export default class Spaces extends View {
   }
 
   row({ w, i, g, tree, kids = 0 }, t) {
+    this.drawn.push(w.id);
     const on = w.active;
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
@@ -512,6 +513,12 @@ export default class Spaces extends View {
     // The creatures these replaced; their numbers mean nothing now.
     if (shared("space.icons") != null) setShared("space.icons", null);
     const rows = this.ordered();
+    this.drawn = [];
+    const list = [...this.grouped(t, rows), ...this.sections(rows, t)];
+    // The rows as they show, for Ctrl+w/s (tmux-keys): spaces() keeps the order the spaces were
+    // made in, so a new space listed above the sidebar sections comes after them there.
+    const order = { rows: this.drawn, known: sp.map((s) => s.id) };
+    if (JSON.stringify(order) !== JSON.stringify(shared("space.order"))) setShared("space.order", order);
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(heading("spaces-heading", "Spaces", t).pl(16).pr(10)
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).role("button").accessibility_label("New space").hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -520,6 +527,6 @@ export default class Spaces extends View {
       .child(v_flex().id("space-list").flex_1().min_h(0).overflow_y_scroll()
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
         .child(v_flex().id("space-content").w_full().flex_none().px(8).pb(8)
-          .children([...this.grouped(t, rows), ...this.sections(rows, t)])));
+          .children(list)));
   }
 }

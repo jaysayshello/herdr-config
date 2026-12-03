@@ -111,6 +111,8 @@
     "cmd-alt-b": "layout.toggle:beads",
     "ctrl-w": "tmux-keys.nav-up",
     "ctrl-s": "tmux-keys.nav-down",
+    "cmd-alt-[": "tmux-keys.space-prev",
+    "cmd-alt-]": "tmux-keys.space-next",
     "ctrl-f": "tmux-keys.orchestrator",
     "ctrl-space p": "tmux-keys.pin",
     "ctrl-space o": "tmux-keys.section:Operational"
