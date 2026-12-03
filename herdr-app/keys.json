@@ -113,6 +113,9 @@
     "ctrl-s": "tmux-keys.nav-down",
     "cmd-alt-[": "tmux-keys.space-prev",
     "cmd-alt-]": "tmux-keys.space-next",
+    "cmd-alt-p": "tmux-keys.prs",
+    "ctrl-d": "tmux-keys.right",
+    "ctrl-a": "tmux-keys.left",
     "ctrl-f": "tmux-keys.orchestrator",
     "ctrl-space p": "tmux-keys.pin",
     "ctrl-space o": "tmux-keys.section:Operational"

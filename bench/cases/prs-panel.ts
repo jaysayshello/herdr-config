@@ -297,6 +297,12 @@ export default {
 				item.handlers.on_click();
 				host.props = {};
 				await done;
+				// The command loop hands the move to a job of its own: wait until its poll is drawn.
+				const drawnAfterPoll = () => {
+					const poll = host.calls.find(c => kindOf(c.args) === "poll");
+					return Boolean(poll && vm.draws.some(d => d.at >= poll.end));
+				};
+				for (let w = 0; w < 10_000 && !drawnAfterPoll(); w++) await Bun.sleep(1);
 				const pr = host.calls.find(c => c.args[1] === "ready");
 				const poll = host.calls.find(c => kindOf(c.args) === "poll");
 				const drawn = poll && vm.draws.find(d => d.at >= poll.end);
