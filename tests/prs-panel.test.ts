@@ -22,7 +22,7 @@ const DETAILS = { data: { repository: { pullRequest: { body: "Fixes the **thing*
 	files: { nodes: [{ path: "src/a.js", additions: 10, deletions: 1 }, { path: "README.md", additions: 2, deletions: 2 }] } } } } };
 const ok = (data: unknown): ExecResult => ({ code: 0, stdout: JSON.stringify(data), stderr: "" });
 // gh's answers to a poll: macOS asks for the viewer's pull requests; Windows asks for the login,
-// the accounts (`gh auth status`) and a search per account.
+// the accounts (`gh auth status`) and a search per account (open and merged in one query).
 async function answer(cmd: string, args: string[]): Promise<ExecResult> {
 	const query = args[3] ?? "";
 	if (cmd === "gh" && args[0] === "api" && query.includes("pullRequests(states: OPEN")) {
@@ -31,7 +31,7 @@ async function answer(cmd: string, args: string[]): Promise<ExecResult> {
 	}
 	if (cmd === "gh" && args[0] === "api" && query.includes("search(query")) {
 		polls++;
-		return ok({ data: { search: { nodes: open.data.viewer.pullRequests.nodes } } });
+		return ok({ data: { search: { nodes: open.data.viewer.pullRequests.nodes }, merged: { nodes: open.data.viewer.merged.nodes } } });
 	}
 	if (cmd === "gh" && args[0] === "api" && query.includes("changedFiles")) return ok(DETAILS);
 	if (cmd === "gh" && query === "query={ viewer { login } }") return ok({ data: { viewer: { login: "bench-user" } } });
@@ -53,8 +53,8 @@ async function until(ok: () => boolean) {
 }
 const shows = (vm: ModVm, id: string) => vm.draws.some(d => find(d.tree, id));
 
-// The keyboard in the list. prFixture(3, 2): Ready holds #1000 and #1002, Draft holds #1001 (and,
-// on macOS, Merged holds #900 and #901). The command loop (the second task) runs; the poll loop
+// The keyboard in the list. prFixture(3, 2): Ready holds #1000 and #1002, Draft holds #1001, and
+// Merged holds #900 and #901. The command loop (the second task) runs; the poll loop
 // does not.
 const url = (n: number) => `https://github.com/bench-user/repo-${(n - 1000) % 5}/pull/${n}`;
 const send = async (c: string) => {
