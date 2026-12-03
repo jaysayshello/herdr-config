@@ -45,6 +45,7 @@ Each script stops if you use it on the wrong system. The scripts do not delete l
 - `/reload`: an orchestrator command that starts each idle or done omp session again.
 - PR fix agents: when a PR changes from draft to ready, an agent fixes its Compass and Semgrep findings.
 - Focus links: a click on a `herdr-focus://` link shows its terminal and pulses its border green. On macOS, `Herdr Focus.app` opens the link. On Windows, `scripts/herdr-focus.ps1` opens it.
+- Clear the prompt (`omp/extensions/esc-clear.ts`): press `Esc` twice in half a second to clear the text in the omp prompt. Press `Up` to get it back.
 - AI usage panel (`t3-usage`, Windows): shows the Claude and OpenAI token use and limits. Press `ctrl-shift-u` to show or hide it.
 - Rex (`rex/`, macOS): the same keys and orchestrator for the Rex app. Read `rex/README.md`.
 
