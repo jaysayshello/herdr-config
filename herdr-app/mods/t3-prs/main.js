@@ -1,11 +1,16 @@
 // Your open pull requests on GitHub (through `gh`), in Ready and Draft groups, each with its
 // CI state. A click opens the pull request in the browser. Refreshes every 5 seconds.
 // Keys (tmux-keys sends them while the sidebar lists show): `t3-prs.down` past the last space
-// takes the keyboard into this list, `t3-prs.up` from its first row gives it back to the pane.
-// In the list: Enter opens, Esc leaves. Right-click an open row: copy it for Slack (the `slackpr`
-// zsh function), move it to Ready or to Draft (`gh pr ready`, `--undo`: only the draft state
-// changes), merge it when it is ready (asks first), or close it (asks first; the confirm dialog
-// sends `t3-prs.close`).
+// takes the keyboard into this list, `t3-prs.up` from its first row gives it back to the pane, and
+// `t3-prs.jump` (cmd-alt-p) goes into the list from anywhere, or back out of it.
+// In the list, the group headers are rows too. Up and Down move, Enter opens a pull request or
+// folds a header, `[` folds the group of the row, `]` opens it, `r` refreshes, Esc goes back. On an
+// open pull request: `c` copies it for Slack, `d` moves it to Ready or to Draft, `m` merges it
+// (asks first), `x` closes it (asks first). The foot of the list shows the keys of the row and
+// what its tooltip says. Right-click an open row for the same actions: copy it for Slack (the
+// `slackpr` zsh function), move it to Ready or to Draft (`gh pr ready`, `--undo`: only the draft
+// state changes), merge it when it is ready (asks first), or close it (asks first; the confirm
+// dialog sends `t3-prs.close`).
 // Merge shows only on the conditions of the orchestrator's PR-ready notice: not a draft, approved,
 // mergeable, and mergeStateStatus CLEAN or HAS_HOOKS. It uses the first method the repo permits
 // (squash, merge commit, rebase), with --match-head-commit, so a push after the poll stops it.
@@ -20,10 +25,10 @@
 // Merged: your last 20 merged pull requests (not closed ones), newest merge first, with the merge
 // time in Eastern time. The same query fetches them, so a poll stays one call (cost 1 point).
 // Pull requests in archived repos do not show: GitHub permits no change to them, not even a close.
-// Headers fold their group on a click or `t3-prs.fold:<ready|draft|merged>`; folds are kept.
+// Headers fold their group on a click, a key or `t3-prs.fold:<ready|draft|merged>`; folds are kept.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { exec, theme, props, run, shared, spaces, focused, nextCommand, notify, openOverlay, closeOverlay } from "herdr";
 import { checkCodeOwners } from "./owners.js";
 import { fetchComments, summarize } from "./comments.js";
@@ -112,6 +117,22 @@ function mergedAt(iso, now = Date.now()) {
   return same ? time : `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${time}`;
 }
 
+// Copy for Slack. -i: slackpr is a function in ~/.zshrc; it copies "[`repo`] title: url" itself.
+async function copyForSlack(p) {
+  const r = await exec("zsh", ["-ic", 'slackpr "$1"', "zsh", p.url]);
+  const text = r.stdout.split("\n").map((l) => l.trim()).find((l) => l.includes(p.url));
+  if (r.code === 0 && text) notify({ title: "Copied for Slack", body: text, level: "success" });
+  else notify({ title: "slackpr failed", body: (r.stderr || r.stdout).trim(), level: "error" });
+}
+
+// Asks before a close; the dialog sends `t3-prs.close:<url>`.
+function askClose(p) {
+  openOverlay({
+    mod: "confirm", kind: "dialog", width: 420, height: 170,
+    props: { title: "Close pull request?", detail: `${p.repo} #${p.number}: ${p.title}`, command: { name: `t3-prs.close:${p.url}` } },
+  });
+}
+
 export default class PullRequests extends View {
   init(_props, cx) {
     // The right-click menu is this mod as a popup: it only draws.
@@ -135,11 +156,16 @@ export default class PullRequests extends View {
     this.read = sharedReads(gql);
     this.checking = new Set();
     this.seen = JSON.parse(localStorage.getItem("seen") ?? "{}");
-    // The keyboard row: a pull request's url, while this list holds the keyboard; `back` is the
-    // pane that had it before.
+    // The keyboard row: the key of an entry (see entries()) while this list holds the keyboard, and
+    // its index, so a row that goes (a closed pull request) leaves the cursor in its place. `back`
+    // is the pane that had the keyboard before; `resume` is the pull request whose dialog (merge,
+    // close) a key opened, so that the list takes the keyboard back when the dialog confirms.
     this.handle = cx.focus_handle();
+    this.scroll = ScrollHandle.new();
     this.cursor = null;
+    this.index = 0;
     this.back = null;
+    this.resume = null;
     cx.spawn(async (cx) => {
       for (;;) {
         // One poll that throws must not end the loop: the list would then stay as it is until Herdr
@@ -157,12 +183,17 @@ export default class PullRequests extends View {
         const c = await nextCommand();
         if (c === "down") this.down();
         else if (c === "up") this.up();
-        else if (c.startsWith("close:")) await this.close(c.slice(6), cx);
+        else if (c === "jump") this.jump();
+        else if (c.startsWith("close:")) {
+          this.comeBack(c.slice(6));
+          await this.close(c.slice(6), cx);
+        }
         else if (c.startsWith("ready:")) await this.setDraft(c.slice(6), false, cx);
         else if (c.startsWith("draft:")) await this.setDraft(c.slice(6), true, cx);
         else if (c.startsWith("ask-merge:")) await this.askMerge(c.slice(10));
         else if (c.startsWith("merge:")) {
           const [head, ...url] = c.slice(6).split(":");
+          this.comeBack(url.join(":"));
           await this.merge(head, url.join(":"), cx);
         }
         else if (c.startsWith("fold:")) this.fold(c.slice(5));
@@ -171,14 +202,24 @@ export default class PullRequests extends View {
     });
   }
 
-  // The pull requests in the order they show (folded groups skipped).
-  visible() {
+  // The groups that have pull requests, in the order they show.
+  groups() {
     const prs = this.prs ?? [];
     return [
-      ...prs.filter((p) => !p.draft && !this.folded.ready),
-      ...prs.filter((p) => p.draft && !this.folded.draft),
-      ...(this.folded.merged ? [] : this.merged ?? []),
-    ];
+      { id: "ready", label: "Ready", members: prs.filter((p) => !p.draft) },
+      { id: "draft", label: "Draft", members: prs.filter((p) => p.draft) },
+      { id: "merged", label: "Merged", members: this.merged ?? [] },
+    ].filter((g) => g.members.length);
+  }
+
+  // The rows in the order they show, which are also the keyboard's stops: each group's header
+  // (key "group:<id>"), then its pull requests (key: the url) unless the group is folded.
+  // Entry i is child i of the list, so the list can scroll to it.
+  entries() {
+    return this.groups().flatMap((g) => [
+      { key: `group:${g.id}`, group: g.id, label: g.label, count: g.members.length },
+      ...(this.folded[g.id] ? [] : g.members.map((p) => ({ key: p.url, group: g.id, pr: p }))),
+    ]);
   }
 
   fold(id) {
@@ -190,20 +231,45 @@ export default class PullRequests extends View {
     return this.cursor != null && this.handle.is_focused();
   }
 
+  // The keyboard row's place in entries(): the entry `cursor` names or, when that one went (a
+  // closed pull request), the entry now in its place.
+  spot() {
+    const list = this.entries();
+    let i = list.findIndex((e) => e.key === this.cursor);
+    if (i < 0 && list.length) {
+      i = Math.min(this.index, list.length - 1);
+      this.cursor = list[i].key;
+      this.index = i;
+    }
+    return { list, i };
+  }
+
+  move(list, i) {
+    this.cursor = list[i].key;
+    this.index = i;
+    this.scroll.scroll_to_item(i);
+  }
+
+  // Takes the keyboard into the list, on its first pull request (on its first header when every
+  // group is folded).
+  enter() {
+    const list = this.entries();
+    this.back = focused()?.pane ?? null;
+    this.move(list, Math.max(0, list.findIndex((e) => e.pr)));
+    this.handle.focus();
+  }
+
   down() {
-    const list = this.visible();
     if (this.active()) {
-      const i = list.findIndex((p) => p.url === this.cursor);
-      this.cursor = (list[i + 1] ?? list[i] ?? list[0])?.url ?? null;
+      const { list, i } = this.spot();
+      if (i + 1 < list.length) this.move(list, i + 1);
       return;
     }
     this.cursor = null;
     // The last space as the sidebar lists them (t3-spaces), which is not always the last made.
     const sp = spaces(), order = shared("space.order")?.rows ?? sp.map((s) => s.id);
-    if (list.length && order.at(-1) === sp.find((s) => s.active)?.id) {
-      this.back = focused()?.pane ?? null;
-      this.cursor = list[0].url;
-      this.handle.focus();
+    if (this.entries().length && order.at(-1) === sp.find((s) => s.active)?.id) {
+      this.enter();
     } else {
       run("tmux-keys.space-next");
     }
@@ -214,16 +280,70 @@ export default class PullRequests extends View {
       this.cursor = null;
       return run("tmux-keys.space-prev");
     }
-    const list = this.visible();
-    const i = list.findIndex((p) => p.url === this.cursor);
+    const { list, i } = this.spot();
     if (i <= 0) this.leave();
-    else this.cursor = list[i - 1].url;
+    else this.move(list, i - 1);
+  }
+
+  // cmd-alt-p (through tmux-keys): into the list from anywhere, or back out of it.
+  jump() {
+    if (this.active()) this.leave();
+    else if (this.entries().length) this.enter();
+    else notify({ title: "No pull requests to go to", body: this.error ?? (this.prs == null ? "They are still loading." : "The list is empty."), level: "info" });
   }
 
   leave() {
     this.cursor = null;
+    this.resume = null;
     if (this.back) run("pane.focus", { pane: this.back });
     this.back = null;
+  }
+
+  // A dialog that a key opened has confirmed: the list takes the keyboard back, on the same row.
+  comeBack(url) {
+    if (this.resume !== url) return;
+    this.resume = null;
+    if (this.cursor != null) this.handle.focus();
+  }
+
+  // A key while the list holds the keyboard. False when it is not a key of the list, so that it
+  // goes on to Herdr's own keys.
+  key(k, cx) {
+    const { list, i } = this.spot();
+    const e = list[i];
+    if (k === "down") this.down();
+    else if (k === "up") this.up();
+    else if (k === "escape") this.leave();
+    // A key's cx is valid only during the key, and load() awaits gh: give it a task cx.
+    else if (k === "r") cx.spawn(async (cx) => this.load(cx, true));
+    else if (!e) return false;
+    else if (k === "[" || k === "]" || (k === "enter" && !e.pr)) {
+      const fold = k === "enter" ? !this.folded[e.group] : k === "[";
+      if (fold !== Boolean(this.folded[e.group])) this.fold(e.group);
+      // A folded group's rows are gone: the cursor goes to its header.
+      if (fold) {
+        const now = this.entries();
+        this.move(now, now.findIndex((x) => x.key === `group:${e.group}`));
+      }
+    }
+    else if (k === "enter") this.open(e.pr.url);
+    else if (!e.pr || e.group === "merged") return false;
+    else if (k === "c") copyForSlack(e.pr);
+    else if (k === "d") run(`t3-prs.${e.pr.draft ? "ready" : "draft"}:${e.pr.url}`);
+    else if (k === "m") {
+      if (!mergeReady(e.pr)) {
+        notify({ title: "Not ready to merge", body: `${e.pr.repo} #${e.pr.number} must be ready, approved, free of conflicts and pass its required checks.`, level: "info" });
+      } else {
+        this.resume = e.pr.url;
+        run(`t3-prs.ask-merge:${e.pr.url}`);
+      }
+    }
+    else if (k === "x") {
+      this.resume = e.pr.url;
+      askClose(e.pr);
+    }
+    else return false;
+    return true;
   }
 
   async close(url, cx) {
@@ -448,12 +568,20 @@ export default class PullRequests extends View {
     return box.accessibility_label("No checks").child(div().size(7).rounded_full().border(1.5).border_color(t.dim));
   }
 
-  row(t, p) {
-    const on = this.active() && this.cursor === p.url;
+  // What a row's tooltip says, line by line, with the parts the row draws from. The foot of the
+  // list shows the same lines (all but the first: the row shows its title).
+  about(p) {
     const review = this.approval(p);
     const ready = !p.draft && review?.state === "approved" && (p.ci === "passed" || p.ci == null);
     const talk = this.talk(p);
-    const tip = [`${p.repo} #${p.number}: ${p.title}`, ready ? "Ready to merge" : null, review?.text, talk?.text].filter(Boolean).join("\n");
+    const lines = [`${p.repo} #${p.number}: ${p.title}`, ready ? "Ready to merge" : null, review?.text, talk?.text].filter(Boolean);
+    return { review, ready, talk, lines };
+  }
+
+  row(t, p) {
+    const on = this.active() && this.cursor === p.url;
+    const { review, ready, talk, lines } = this.about(p);
+    const tip = lines.join("\n");
     return h_flex()
       .relative()
       .id(`pr-${p.repo}-${p.number}`)
@@ -523,14 +651,19 @@ export default class PullRequests extends View {
 
   header(t, id, label, count, first) {
     const open = !this.folded[id];
+    const on = this.active() && this.cursor === `group:${id}`;
     return h_flex()
       .id(id)
       .px(8)
-      .when(!first, (el) => el.pt(8))
-      .h(first ? 22 : 30)
+      // A margin, not padding: the keyboard row's frame goes round the label only.
+      .when(!first, (el) => el.mt(8))
+      .h(22)
       .flex_none()
       .gap(4)
       .items_center()
+      .rounded(8)
+      .border(1).border_color("#00000000")
+      .when(on, (el) => el.bg(t.accent + "8c").border_color(t.accent))
       .text_size(11)
       .font_medium()
       // The cx from the click's own arguments: render()'s cx is no longer valid by the time
@@ -539,53 +672,50 @@ export default class PullRequests extends View {
         this.fold(id);
         cx.notify();
       })
-      .child(div().text_color(t.dim).child(label))
-      .child(div().text_color(t.dim).child(String(count)))
+      .child(div().text_color(on ? t.foreground : t.dim).child(label))
+      .child(div().text_color(on ? t.muted : t.dim).child(String(count)))
       .child(div().flex_1())
       .when(!open, (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(12).flex_none().text_color(t.dim)));
   }
 
-  // The right-click menu of one pull request (props().menu).
+  // Under the list while it holds the keyboard: what the row's tooltip says, then the row's keys.
+  foot(t, e) {
+    const pr = e.pr && e.group !== "merged" ? e.pr : null;
+    const keys = !e.pr ? [this.folded[e.group] ? "Enter or ] open" : "Enter or [ fold"]
+      : ["Enter open", ...(pr ? ["c copy", pr.draft ? "d ready" : "d draft", ...(mergeReady(pr) ? ["m merge"] : []), "x close"] : []), "[ fold"];
+    return v_flex().id("prs-keys").flex_none().px(16).py(6).gap(2).border_t(1).border_color(t.border).text_size(11)
+      .children((pr ? this.about(pr).lines.slice(1) : []).map((line) => div().text_color(t.muted).child(line)))
+      .child(div().text_color(t.dim).child([...keys, "r refresh", "Esc back"].join("  ·  ")));
+  }
+
+  // The right-click menu of one pull request (props().menu). Each item shows its key in the list.
   menu(t, p) {
-    const item = (id, icon, label, color, action) => h_flex()
+    const item = (id, icon, label, color, key, action) => h_flex()
       .id(id).h(30).px(8).gap(8).rounded(8).items_center()
       .text_color(color).hover((s) => s.bg(t.hover))
       .on_click(() => { closeOverlay(props().overlay); action(); })
       .child(svg(`mods/t3-prs/${icon}.svg`).size(14).flex_none())
-      .child(div().flex_1().child(label));
+      .child(div().flex_1().child(label))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(key));
     return v_flex().w_full().p(4).bg(t.popover).text_size(13)
-      .child(item("copy", "copy", "Copy for Slack", t.foreground, async () => {
-        // -i: slackpr is a function in ~/.zshrc; it copies "[`repo`] title: url" itself.
-        const r = await exec("zsh", ["-ic", 'slackpr "$1"', "zsh", p.url]);
-        const text = r.stdout.split("\n").map((l) => l.trim()).find((l) => l.includes(p.url));
-        if (r.code === 0 && text) notify({ title: "Copied for Slack", body: text, level: "success" });
-        else notify({ title: "slackpr failed", body: (r.stderr || r.stdout).trim(), level: "error" });
-      }))
+      .child(item("copy", "copy", "Copy for Slack", t.foreground, "c", () => copyForSlack(p)))
       // Only the move that applies; the main copy runs it, so its list polls again.
       .child(p.draft
-        ? item("ready", "pr-ready", "Move to Ready", t.foreground, () => run(`t3-prs.ready:${p.url}`))
-        : item("draft", "pr-draft", "Move to Draft", t.foreground, () => run(`t3-prs.draft:${p.url}`)))
+        ? item("ready", "pr-ready", "Move to Ready", t.foreground, "d", () => run(`t3-prs.ready:${p.url}`))
+        : item("draft", "pr-draft", "Move to Draft", t.foreground, "d", () => run(`t3-prs.draft:${p.url}`)))
       // The main copy reads the merge method and asks to confirm.
-      .when(mergeReady(p), (el) => el.child(item("merge", "pr-merged", "Merge…", t.foreground, () => run(`t3-prs.ask-merge:${p.url}`))))
-      .child(item("close", "pr-closed", "Close pull request…", t.ansi1, () => openOverlay({
-        mod: "confirm", kind: "dialog", width: 420, height: 170,
-        props: { title: "Close pull request?", detail: `${p.repo} #${p.number}: ${p.title}`, command: { name: `t3-prs.close:${p.url}` } },
-      })));
+      .when(mergeReady(p), (el) => el.child(item("merge", "pr-merged", "Merge…", t.foreground, "m", () => run(`t3-prs.ask-merge:${p.url}`))))
+      .child(item("close", "pr-closed", "Close pull request…", t.ansi1, "x", () => askClose(p)));
   }
 
   render(cx) {
     const t = theme();
     if (props()?.menu) return this.menu(t, props().menu);
     const prs = this.prs ?? [];
-    const groups = [
-      { id: "ready", label: "Ready", members: prs.filter((p) => !p.draft), row: (p) => this.row(t, p) },
-      { id: "draft", label: "Draft", members: prs.filter((p) => p.draft), row: (p) => this.row(t, p) },
-      { id: "merged", label: "Merged", members: this.merged ?? [], row: (p) => this.mergedRow(t, p) },
-    ].filter((g) => g.members.length);
-    const rows = groups.flatMap((g, i) => [
-      this.header(t, g.id, g.label, g.members.length, i === 0),
-      ...(this.folded[g.id] ? [] : g.members.map(g.row)),
-    ]);
+    const active = this.active();
+    const { list, i } = active ? this.spot() : { list: this.entries(), i: -1 };
+    const rows = list.map((e, n) => !e.pr ? this.header(t, e.group, e.label, e.count, n === 0)
+      : e.group === "merged" ? this.mergedRow(t, e.pr) : this.row(t, e.pr));
     const note = this.error ? `Could not load pull requests: ${this.error}`
       : this.prs == null ? "Loading pull requests…"
       : prs.length === 0 ? "No open pull requests." : null;
@@ -594,12 +724,7 @@ export default class PullRequests extends View {
       .id("t3-prs-root")
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
-        if (!this.active()) return;
-        if (e.key === "enter") this.open(this.cursor);
-        else if (e.key === "escape") this.leave();
-        else if (e.key === "down") this.down();
-        else if (e.key === "up") this.up();
-        else return;
+        if (!this.active() || !this.key(e.keystroke, cx)) return;
         cx.stop_propagation();
         cx.notify();
       })
@@ -627,6 +752,7 @@ export default class PullRequests extends View {
           .on_click((_e, cx) => { cx.spawn(async (cx) => this.load(cx, true)); })
           .child(svg("mods/t3-prs/refresh.svg").size(13).when(this.manual, (el) => el.spin(900)))))
       .when(Boolean(note), (el) => el.child(div().px(16).pb(4).text_size(12).text_color(this.error ? t.ansi1 : t.dim).child(note)))
-      .child(v_flex().id("prs-list").flex_1().min_h(0).px(8).overflow_y_scroll().children(rows));
+      .child(v_flex().id("prs-list").flex_1().min_h(0).px(8).overflow_y_scroll().track_scroll(this.scroll).children(rows))
+      .when(i >= 0, (el) => el.child(this.foot(t, list[i])));
   }
 }
