@@ -9,7 +9,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { theme, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { ANSWER_MAX, links } from "./herdr-watch.ts";
 
 // { "cli": "<path of the sandbox CLI>", "expiry": "4h", "max_running": 3 }. Tests set the env var.
@@ -99,6 +99,8 @@ export default function herdrRemote(pi: ExtensionAPI) {
 			ui.setWidget(WIDGET, undefined);
 			return;
 		}
+		// omp 19.4 no longer exports `theme`; the UI's getter follows theme switches.
+		const theme = ui.theme;
 		const rows = [...jobs.values()].map(j => ` └ ${theme.fg("accent", "◌")} ${theme.fg("accent", `${SPACE}: ${j.prompt}`)}${theme.fg("dim", ` · ${j.phase}`)}`);
 		ui.setWidget(WIDGET, [`${theme.bold(theme.fg("accent", "Remote workers"))}${theme.fg("dim", ` · ${jobs.size} running`)}`, ...rows], {
 			placement: "aboveEditor",

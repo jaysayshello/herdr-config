@@ -5,7 +5,7 @@
 // FOLLOW_MS, so a worker that wakes later for its own background job still reports. A new
 // rex_watch on the same terminal replaces the old watch.
 import * as fs from "node:fs";
-import { theme, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { focusLink, rexClient, type Term } from "../tools/rex.ts";
 
 const START_MS = 60_000;
@@ -112,6 +112,8 @@ export default function rexWatch(pi: ExtensionAPI) {
 			ui.setWidget(WIDGET, undefined);
 			return;
 		}
+		// omp 19.4 no longer exports `theme`; the UI's getter follows theme switches.
+		const theme = ui.theme;
 		const rows = [...watches.values()].map(w => {
 			const mark =
 				w.phase === "blocked"
