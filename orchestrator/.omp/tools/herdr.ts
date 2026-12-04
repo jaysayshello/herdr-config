@@ -376,7 +376,7 @@ const factory: CustomToolFactory = (pi: CustomToolAPI) => {
 				throw new Error(`Terminal ${terminal} shows a dialog after the interrupt; nothing was sent. Tell the user to look at it.`);
 			if (Date.now() >= deadline)
 				throw new Error(`Terminal ${terminal} is still ${state ?? "unknown"} 30 s after the interrupt; nothing was sent. Read it with herdr_read.`);
-			await sleep(500, signal);
+			await sleep(100, signal);
 		}
 	}
 
@@ -393,7 +393,8 @@ const factory: CustomToolFactory = (pi: CustomToolAPI) => {
 			const now = last.status?.state;
 			if ((last.turn ?? 0) > turn || (now && now !== "idle" && now !== "done")) return turn;
 			if (Date.now() >= deadline) break;
-			await sleep(500, signal);
+			// One check (hc get) takes about 5 ms; a 500 ms step could hold the send that long.
+			await sleep(100, signal);
 		}
 		throw new Error(
 			`Prompt did not start on ${terminal}: hc send returned ${out}; last state ${last.status?.state ?? "unknown"}, turn ${last.turn ?? 0} (before ${turn}). Do not send again, because the text can still arrive and run twice. Start the task with herdr_new_agent beside ${terminal}.`,
