@@ -1,7 +1,7 @@
 // A fake gh for the test window and for action tests: it never reaches GitHub, so no real pull
-// request can change. It answers `api graphql` with a fixture, `pr ready|merge|close` with success,
-// and `repo view --json` with the merge methods, after BENCH_GH_DELAY_MS (default 0). Each call is
-// logged as "<start ms> <end ms> <args…>" to <root>/fake-gh/gh.log.
+// request can change. It answers `api graphql` with a fixture and `pr ready|merge|close` with
+// success, after BENCH_GH_DELAY_MS (default 0). Each call is logged as "<start ms> <end ms> <args…>"
+// to <root>/fake-gh/gh.log.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Sandbox } from "./sandbox.ts";
@@ -9,7 +9,8 @@ import type { Sandbox } from "./sandbox.ts";
 const STATES = ["SUCCESS", "FAILURE", "PENDING", null] as const;
 
 // n open pull requests (some drafts, some ready to merge) and `merged` merged ones, with every
-// field that t3-prs and herdr-pr-ready ask for.
+// field that t3-prs and herdr-pr-ready ask for. Every repo permits squash merges, and no head
+// commit has an Atlantis status.
 export function prFixture(n: number, merged = 20, login = "bench-user") {
 	const open = Array.from({ length: n }, (_, i) => {
 		const ready = i % 3 === 0;
@@ -22,14 +23,14 @@ export function prFixture(n: number, merged = 20, login = "bench-user") {
 			headRefName: `feat/bench-${i}`,
 			headRefOid: `${(i * 2654435761).toString(16).padStart(8, "0")}${"0".repeat(32)}`,
 			baseRefName: "main",
-			reviewDecision: ready ? "APPROVED" : i % 3 === 1 ? "REVIEW_REQUIRED" : null,
-			mergeable: "MERGEABLE",
-			mergeStateStatus: ready ? "CLEAN" : "BLOCKED",
+			reviewDecision: (ready ? "APPROVED" : i % 3 === 1 ? "REVIEW_REQUIRED" : null) as string | null,
+			mergeable: "MERGEABLE" as string,
+			mergeStateStatus: (ready ? "CLEAN" : "BLOCKED") as string,
 			updatedAt: new Date(Date.UTC(2026, 10, 15, 12, 0, 0) - i * 60_000).toISOString(),
 			author: { login },
-			repository: { name: `repo-${i % 5}`, nameWithOwner: `${login}/repo-${i % 5}` },
+			repository: { name: `repo-${i % 5}`, nameWithOwner: `${login}/repo-${i % 5}`, squashMergeAllowed: true, mergeCommitAllowed: false, rebaseMergeAllowed: false },
 			latestReviews: { nodes: ready ? [{ state: "APPROVED", author: { login: "reviewer" } }] : [] },
-			commits: { nodes: [{ commit: { statusCheckRollup: STATES[i % 4] ? { state: STATES[i % 4] } : null } }] },
+			commits: { nodes: [{ commit: { statusCheckRollup: STATES[i % 4] ? { state: STATES[i % 4] } : null, status: null as { context: { state: string } | null } | null } }] },
 		};
 	});
 	const done = Array.from({ length: merged }, (_, i) => ({
@@ -41,6 +42,9 @@ export function prFixture(n: number, merged = 20, login = "bench-user") {
 	}));
 	return { data: { viewer: { login, pullRequests: { nodes: open }, merged: { nodes: done } } } };
 }
+export type PrFixture = ReturnType<typeof prFixture>;
+// One open pull request of a PrFixture.
+export type OpenPrNode = PrFixture["data"]["viewer"]["pullRequests"]["nodes"][number];
 
 // The extra GraphQL calls t3-prs makes after a poll, by the word in their query that tells them
 // apart: comments.js (one call per pull request whose updatedAt changed), owners.js (files and
@@ -132,7 +136,6 @@ case "$1 $2" in
       *"${QUERY_WORD.merge}"*) [ -f "${dir}/merge.json" ] && F="${dir}/merge.json" ;;
     esac
     cat "$F" ;;
-  "repo view") echo '{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":false}' ;;
   "pr ready"|"pr merge"|"pr close") echo "ok" ;;
   "auth token") echo "fake-token" ;;
   *) echo "fake gh: no answer for: $*" >&2; echo "$T0 $(ms) $*" >> "${log}"; exit 1 ;;

@@ -1,6 +1,6 @@
 // Runs a mod's main.js outside Herdr, in this Bun process, so a case can time its own JavaScript:
-// a poll's parse and state update, and render(). It is the general form of
-// herdr-app/mods/t3-prs/check-prs.cjs: "herdr", "gpui-kit" and "gpui-base" are stub modules.
+// a poll's parse and state update, and render(). "herdr", "gpui-kit" and "gpui-base" are stub
+// modules.
 //   - Every "herdr" call goes to `host`: exec (set host.exec per test; each call is recorded with
 //     its start and end), props, run, nextCommand, notify, openOverlay, closeOverlay, …
 //   - div(), h_flex(), svg(…) build plain nodes: { type, key, items, handlers }, so a test can find
