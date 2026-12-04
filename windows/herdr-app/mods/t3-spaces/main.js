@@ -80,6 +80,9 @@ const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b
 export default class Spaces extends View {
   init(_props, cx) {
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
+    // The git of the last run, by where(): a row whose place it knows shows at once at start,
+    // instead of waiting for its first look, which then replaces it.
+    this.saved = JSON.parse(localStorage.getItem("git") ?? "{}");
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
     this.pending = new Set(); // where()s to look at next
@@ -205,6 +208,7 @@ export default class Spaces extends View {
         if (--this.looking) return;
         const used = new Set(Object.values(this.git).filter(Boolean).map((g) => JSON.parse(g.repo)).filter(([on]) => !on).map(([, repo]) => repo));
         for (const repo of this.watching) if (!used.has(repo)) this.watching.delete(repo);
+        localStorage.setItem("git", JSON.stringify(this.git));
         cx.notify();
       });
     }
@@ -282,9 +286,12 @@ export default class Spaces extends View {
   // Spaces in order, each worktree space moved under its main checkout's.
   ordered() {
     const sp = spaces(), ps = panes();
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
+    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || where(w, ps) in this.saved || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null })).filter((r) => this.shown.has(r.w.id));
+    const list = sp.map((w, i) => {
+      const k = where(w, ps);
+      return { w, i, g: (k in this.git ? this.git[k] : this.saved[k]) ?? null };
+    }).filter((r) => this.shown.has(r.w.id));
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
     const out = [];
