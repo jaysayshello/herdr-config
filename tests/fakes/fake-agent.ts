@@ -1,4 +1,4 @@
-// A stand-in for omp and Claude Code in tests/switch.test.ts and tests/autofix.test.ts, so no model runs.
+// A stand-in for omp and Claude Code in tests/live/switch.test.ts and tests/live/autofix.test.ts, so no model runs.
 // One program, compiled twice (`bun build --compile`) to binaries named omp and claude: `ps -o comm=`
 // then reads omp or claude, where a shell script reads as bash. Its name picks the part it plays:
 //   - writes its argv to $FAKE_AGENT_LOG (default ~/fake-agent.log, one JSON line),
@@ -144,7 +144,7 @@ if (name === "claude" && !trusted()) {
 	if (name === "omp") process.stdout.write(`\x1b]2;${process.env.FAKE_AGENT_TITLE ?? "π > FAKE: switch test task"}\x07`);
 	const app = name === "claude" && process.env.FAKE_AGENT_APP === "claude-code" ? "claude-code" : name;
 	process.stdout.write(`\x1b]7501;state=${process.env.FAKE_AGENT_STATE ?? "idle"}:app=${app}\x07fake ${name} ready\n`);
-	// tests/autofix.test.ts: from working on, the state written to $FAKE_AGENT_STATE_DIR/<terminal>.
+	// tests/live/autofix.test.ts: from working on, the state written to $FAKE_AGENT_STATE_DIR/<terminal>.
 	const stateDir = process.env.FAKE_AGENT_STATE_DIR;
 	if (stateDir) {
 		const file = path.join(stateDir, terminal);
