@@ -417,7 +417,7 @@ export default {
 			kind: "network",
 			better: "lower",
 			samples: [0],
-			note: "No poll uses REST. Only clicks do: t3-prs gh pr ready/merge/close and gh repo view (merge method, cached per panel copy); herdr-pr-autofix runs gh repo clone when a draft moves to ready and no clone exists.",
+			note: "No poll uses REST. Only clicks do: t3-prs gh pr ready/merge/close; herdr-pr-autofix runs gh repo clone when a draft moves to ready and no clone exists.",
 		});
 		const spent = net.cost * (net.curl.length + net.gh.length + net.noMergeState.length) + callsPerPoll.reduce((a, b) => a + b, 0) + t3.cost + comments.cost + owners.cost;
 		ctx.log(`pr-ready: real GitHub points this case spent: ${spent} (${comments.calls} comments call(s), ${owners.calls} code owner call(s))`);

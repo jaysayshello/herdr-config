@@ -176,7 +176,6 @@ export function writeProbe(modDir: string, dir: string, input: ProbeInput): stri
 	const to = path.join(dir, "t3-prs");
 	fs.rmSync(to, { recursive: true, force: true });
 	fs.cpSync(modDir, to, { recursive: true });
-	fs.rmSync(path.join(to, "check-prs.cjs"), { force: true });
 	for (const f of ["owners.js", "comments.js"]) fs.writeFileSync(path.join(to, f), syncCopy(fs.readFileSync(path.join(modDir, f), "utf8")));
 	let src = syncCopy(fs.readFileSync(path.join(modDir, "main.js"), "utf8"));
 	const herdrImport = src.match(/import \{([^}]*)\} from "herdr";/);

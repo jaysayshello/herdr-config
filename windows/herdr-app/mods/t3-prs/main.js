@@ -23,8 +23,11 @@
 // not merged: `t` comments `atlantis apply` (asks first), and Atlantis merges them after the apply.
 // Merge shows only when GitHub permits it now: not a draft, approved or in a repo that needs no
 // review (no review decision), mergeable, and mergeStateStatus CLEAN or HAS_HOOKS. Otherwise `t`
-// says why (see blocker). It uses the first method the repo permits
-// (squash, merge commit, rebase), with --match-head-commit, so a push after the poll stops it.
+// says why (see blocker). The poll reads all that the dialog needs (the
+// Atlantis status and the repo's merge methods), so the dialog opens at once, with no gh call. It
+// uses the first method the repo permits (squash, merge commit, rebase), with --match-head-commit,
+// so a push after the poll stops it. A confirmed merge moves the row to Merged at once ("Merging…"
+// until gh answers), and a failure moves it back (see merge).
 // Approval: a green check after the number when the code owners of every changed file approved
 // (owners.js, against the base branch's CODEOWNERS and team members) and GitHub's review decision
 // agrees; amber when someone approved but that isn't enough yet. The tooltip says who or what.
@@ -78,9 +81,10 @@ function encodePs(script) {
 // account (a work account, say): its pull requests in any repo it can see, organizations too.
 // The accounts come from `gh auth status`, so no account names live in this public repo.
 const QUERY = `query($q: String!, $m: String!) { search(query: $q, type: ISSUE, first: 50) {
-  nodes { ... on PullRequest { number title isDraft url headRefOid baseRefName reviewDecision mergeable mergeStateStatus updatedAt author { login } repository { name nameWithOwner }
+  nodes { ... on PullRequest { number title isDraft url headRefOid baseRefName reviewDecision mergeable mergeStateStatus updatedAt author { login }
+    repository { name nameWithOwner squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
     latestReviews(first: 20) { nodes { state author { login } } }
-    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }
+    commits(last: 1) { nodes { commit { statusCheckRollup { state } status { context(name: "atlantis/plan") { state } } } } } } } }
   merged: search(query: $m, type: ISSUE, first: 20) {
     nodes { ... on PullRequest { number title url mergedAt repository { name } } } } }`;
 let LOGIN = null;
@@ -148,7 +152,7 @@ const READY = "#4ade80";
 // When a pull request may merge now: the orchestrator's PR-ready conditions (herdr-pr-ready.ts),
 // required checks passed and no conflicts, and approved, or in a repo that needs no review (GitHub
 // then has no review decision). An Atlantis pull request may merge (apply) when its plan passed
-// (`atlantis`, see checkAtlantis): its merge state stays BLOCKED until the apply.
+// (`atlantis`, from the poll): its merge state stays BLOCKED until the apply.
 const MERGE_STATES = { CLEAN: true, HAS_HOOKS: true };
 const MERGE_WHY = {
   BLOCKED: "a required check or review is missing",
@@ -170,12 +174,16 @@ function blocker(p) {
   return MERGE_WHY[p.mergeState] ?? `GitHub's merge state is ${p.mergeState}`;
 }
 const mergeReady = (p) => blocker(p) == null;
-// The head commit's status contexts, to tell an Atlantis pull request: one call, 1 point.
-const CONTEXTS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-  pullRequest(number: $number) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
-    nodes { ... on StatusContext { context state } } } } } } } } } }`;
-// What an Atlantis check depends on: a new head commit, a check that ends or a new merge state.
-const atlantisKey = (p) => JSON.stringify([p.head, p.ci, p.mergeState, p.decision]);
+// "planned" (an `atlantis/plan` status that passed), "unplanned" (one that did not pass yet) or
+// "none" (no Atlantis), from a commit's `status { context(name: "atlantis/plan") }`.
+function atlantisOf(commit) {
+  const plan = commit?.status?.context;
+  return !plan ? "none" : plan.state === "SUCCESS" ? "planned" : "unplanned";
+}
+// The head commit and its Atlantis status, read again just before a merge: the poll's may be 5
+// seconds old, and Atlantis can start a plan after it. One call, 1 point.
+const RECHECK = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $number) { headRefOid commits(last: 1) { nodes { commit { status { context(name: "atlantis/plan") { state } } } } } } } }`;
 // What the quick view shows that the poll does not read: one call when the keyboard lands on a row.
 const DETAILS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   pullRequest(number: $number) { body additions deletions changedFiles files(first: 100) { nodes { path additions deletions } } } } }`;
@@ -208,8 +216,13 @@ function mergedAt(iso, now = Date.now()) {
   return same ? time : `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${time}`;
 }
 
-// Merge methods in the order to use them, as `gh repo view --json` names them and `gh pr merge` takes them.
+// Merge methods in the order to use them, as the poll's repository fields name them and `gh pr merge` takes them.
 const METHODS = [["squashMergeAllowed", "squash", "Squash merge"], ["mergeCommitAllowed", "merge", "Merge commit"], ["rebaseMergeAllowed", "rebase", "Rebase merge"]];
+// { flag, label } of the first merge method a repo permits, or null when it permits none.
+function methodOf(repo) {
+  const m = METHODS.find(([field]) => repo[field]);
+  return m ? { flag: m[1], label: m[2] } : null;
+}
 
 // Copy for Slack: what ~/.zshrc's slackpr copies on macOS, "[`repo`] title: url", put on the
 // clipboard by PowerShell. -EncodedCommand keeps quotes in titles out of argument quoting.
@@ -292,12 +305,12 @@ export default class PullRequests extends View {
     this.folded = JSON.parse(localStorage.getItem("folded") ?? "{}");
     // url -> { key, result } of the last code owner check (see checkApprovals).
     this.approvals = new Map();
-    // url -> { key, state } of the last Atlantis check (see checkAtlantis).
-    this.atlantis = new Map();
-    // url -> { draft } of a move to Ready or Draft that GitHub may not show yet (see setDraft).
+    // url -> { draft } of a move to Ready or Draft, or { merging } of a merge, that GitHub may not
+    // show yet (see setDraft and merge).
     this.pending = new Map();
-    // repo -> { flag, label } of its merge method (see mergeMethod), for as long as this copy runs.
-    this.methods = new Map();
+    // False until the first poll of this copy: the list from localStorage may be old, and a merge
+    // needs the poll's merge state, Atlantis status and merge methods.
+    this.fresh = false;
     // url -> { key, list } of people's comments (see checkComments); url -> ISO time of the last open.
     this.comments = new Map();
     // The follow-up reads of each poll: at most AT_ONCE at a time, shared when the same, and the
@@ -356,7 +369,7 @@ export default class PullRequests extends View {
         }
         else if (c.startsWith("ready:")) alone(this.setDraft(c.slice(6), false, cx));
         else if (c.startsWith("draft:")) alone(this.setDraft(c.slice(6), true, cx));
-        else if (c.startsWith("ask-merge:")) alone(this.askMerge(c.slice(10), cx));
+        else if (c.startsWith("ask-merge:")) this.askMerge(c.slice(10));
         else if (c.startsWith("merge:") || c.startsWith("apply:")) {
           const [kind, head, ...url] = c.split(":");
           this.comeBack(url.join(":"));
@@ -368,13 +381,17 @@ export default class PullRequests extends View {
     });
   }
 
-  // The groups that have pull requests, in the order they show.
+  // The groups that have pull requests, in the order they show. A pull request that merges (see
+  // merge) shows under Merged at once, before GitHub's lists say so.
   groups() {
     const prs = this.prs ?? [];
+    const merging = (p) => this.pending.get(p.url)?.merging;
+    const moved = this.pending.size ? prs.filter(merging).map((p) => ({ number: p.number, title: p.title, url: p.url, repo: p.repo, mergedAt: merging(p).at, account: p.account, merging: !merging(p).done })) : [];
+    const merged = moved.length ? [...moved, ...(this.merged ?? []).filter((m) => !moved.some((p) => p.url === m.url))] : this.merged ?? [];
     return [
-      { id: "ready", label: "Ready", members: prs.filter((p) => !p.draft) },
-      { id: "draft", label: "Draft", members: prs.filter((p) => p.draft) },
-      { id: "merged", label: "Merged", members: this.merged ?? [] },
+      { id: "ready", label: "Ready", members: prs.filter((p) => !p.draft && !merging(p)) },
+      { id: "draft", label: "Draft", members: prs.filter((p) => p.draft && !merging(p)) },
+      { id: "merged", label: "Merged", members: merged },
     ].filter((g) => g.members.length);
   }
 
@@ -643,38 +660,15 @@ export default class PullRequests extends View {
     if (this.pending.get(url) === mine) this.pending.delete(url);
   }
 
-  // The first merge method the repo permits, read once per repo.
-  async mergeMethod(repo, account = null) {
-    if (!this.methods.has(repo)) {
-      const r = await gh(["repo", "view", repo, "--json", METHODS.map((m) => m[0]).join(",")], account);
-      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited with ${r.code}`);
-      const allowed = JSON.parse(r.stdout);
-      const m = METHODS.find(([key]) => allowed[key]);
-      if (!m) throw new Error(`${repo} permits no merge method`);
-      this.methods.set(repo, { flag: m[1], label: m[2] });
-    }
-    return this.methods.get(repo);
-  }
-
-  // Merge (or apply) is a key or a click on a ready row. The Atlantis check runs again first, so a
-  // Terraform pull request is never merged before its apply. The dialog names what happens and the
-  // head commit.
-  async askMerge(url, cx) {
+  // Merge (or apply) is a key or a click on a ready row. The dialog opens at once, from the poll's
+  // data: it names what happens, the merge method and the head commit. merge() checks again.
+  askMerge(url) {
     const p = (this.prs ?? []).find((q) => q.url === url);
-    if (!p || !mergeReady(p)) return notify({ title: "Merge stopped", body: p ? `${p.repo} #${p.number}: ${blocker(p)}.` : `Not in the list any more: ${url}`, level: "error" });
-    let atlantis, method;
-    try {
-      atlantis = await this.atlantisOf(p);
-      if (atlantis === "none") method = await this.mergeMethod(p.fullRepo, p.account);
-    } catch (e) {
-      return notify({ title: "Merge failed", body: String(e.message ?? e), level: "error" });
-    }
-    if (atlantis !== p.atlantis) {
-      this.prs = this.prs.map((q) => (q.url === url ? { ...q, atlantis } : q));
-      cx.notify();
-    }
-    if (atlantis === "unplanned") return notify({ title: "Not ready to apply", body: `${p.repo} #${p.number}: the Atlantis plan has not passed.`, level: "error" });
-    const apply = atlantis === "planned";
+    if (!p) return notify({ title: "Merge stopped", body: `Not in the list any more: ${url}`, level: "error" });
+    if (!this.fresh) return notify({ title: "Merge stopped", body: "The list is still loading; try again in a moment.", level: "info" });
+    if (!mergeReady(p)) return notify({ title: "Merge stopped", body: `${p.repo} #${p.number}: ${blocker(p)}.`, level: "error" });
+    const apply = p.atlantis === "planned";
+    if (!apply && !p.method) return notify({ title: "Merge failed", body: `${p.fullRepo} permits no merge method`, level: "error" });
     openOverlay({
       mod: "confirm", kind: "dialog", width: 460, height: 190,
       props: apply ? {
@@ -683,29 +677,63 @@ export default class PullRequests extends View {
         command: { name: `t3-prs.apply:${p.head}:${p.url}` },
       } : {
         title: `Merge ${p.fullRepo}#${p.number}: ${p.title}?`,
-        detail: `${method.label} into ${p.base}, at commit ${p.head.slice(0, 7)}. A push after this stops the merge.`,
+        detail: `${p.method.label} into ${p.base}, at commit ${p.head.slice(0, 7)}. A push after this stops the merge.`,
         command: { name: `t3-prs.merge:${p.head}:${p.url}` },
       },
     });
   }
 
   // The confirmed merge. `head` is the commit the dialog named: gh refuses when the branch moved.
+  // The row moves to Merged at once ("Merging…" until gh answers) and the keyboard stays in its
+  // place. Just before gh, the head commit and its Atlantis status are read again, so a push or an
+  // Atlantis plan after the poll stops the merge. A failure moves the row back. The row stays in
+  // Merged (`pending`) until a poll that started after gh's answer shows GitHub's own state.
   async merge(head, url, cx) {
     const p = (this.prs ?? []).find((q) => q.url === url);
     const name = p ? `${p.fullRepo}#${p.number}` : url;
-    let body = null;
-    if (!p || !mergeReady(p)) body = p ? `${name}: ${blocker(p)}` : `Not in the list any more: ${name}`;
-    else if (p.head !== head) body = `New commits on ${name} since the confirmation; open the menu again`;
-    if (body) return notify({ title: "Merge stopped", body, level: "error" });
-    try {
-      const method = await this.mergeMethod(p.fullRepo, p.account);
-      const r = await gh(["pr", "merge", String(p.number), "-R", p.fullRepo, `--${method.flag}`, "--match-head-commit", head], p.account);
-      if (r.code === 0) notify({ title: "Merged", body: name, level: "success" });
-      else notify({ title: "Merge failed", body: (r.stderr || r.stdout).trim() || `gh exited with ${r.code}`, level: "error" });
-    } catch (e) {
-      notify({ title: "Merge failed", body: String(e.message ?? e), level: "error" });
+    const again = `New commits on ${name} since the confirmation; start the merge again`;
+    const stop = (body) => notify({ title: "Merge stopped", body, level: "error" });
+    if (!p || !mergeReady(p)) return stop(p ? `${name}: ${blocker(p)}` : `Not in the list any more: ${name}`);
+    if (this.pending.get(url)?.merging) return stop(`${name} is merging already`);
+    if (p.head !== head) return stop(again);
+    if (p.atlantis !== "none") return stop(`${name}: Atlantis plans it; start the merge again to apply`);
+    if (!p.method) return stop(`${p.fullRepo} permits no merge method`);
+    const mine = { merging: { at: new Date().toISOString(), done: false } };
+    const { i } = this.active() && this.cursor === url ? this.spot() : { i: -1 };
+    this.pending.set(url, mine);
+    if (i >= 0) {
+      const list = this.entries();
+      this.move(list, Math.min(i, list.length - 1));
     }
+    cx.notify();
+    let failed = null;
+    try {
+      const [owner, repo] = p.fullRepo.split("/");
+      const now = (await gql(RECHECK, { owner, name: repo, number: p.number }, p.account)).repository.pullRequest;
+      const atlantis = atlantisOf(now.commits.nodes[0]?.commit);
+      if (now.headRefOid !== head) failed = ["Merge stopped", again];
+      else if (atlantis !== "none") {
+        // The row offers the apply at once, before the next poll.
+        this.prs = this.prs.map((q) => (q.url === url ? { ...q, atlantis } : q));
+        failed = ["Merge stopped", `${name}: Atlantis plans it now; start the merge again to apply`];
+      }
+      else {
+        const r = await gh(["pr", "merge", String(p.number), "-R", p.fullRepo, `--${p.method.flag}`, "--match-head-commit", head], p.account);
+        if (r.code !== 0) failed = ["Merge failed", (r.stderr || r.stdout).trim() || `gh exited with ${r.code}`];
+      }
+    } catch (e) {
+      failed = ["Merge failed", String(e.message ?? e)];
+    }
+    if (failed) {
+      if (this.pending.get(url) === mine) this.pending.delete(url);
+      notify({ title: failed[0], body: failed[1], level: "error" });
+    } else {
+      mine.merging = { at: new Date().toISOString(), done: true };
+      notify({ title: "Merged", body: name, level: "success" });
+    }
+    cx.notify();
     await this.load(cx, true);
+    if (this.pending.get(url) === mine) this.pending.delete(url);
   }
 
   // The confirmed apply of an Atlantis pull request: one `atlantis apply` comment. Atlantis answers
@@ -745,7 +773,7 @@ export default class PullRequests extends View {
     })();
     await job;
     // All kinds share AT_ONCE slots; the code owner checks go in line first, as they ran first.
-    if (this.prs) await Promise.all([this.checkApprovals(cx), this.checkComments(cx), this.checkAtlantis(cx)]);
+    if (this.prs) await Promise.all([this.checkApprovals(cx), this.checkComments(cx)]);
   }
 
   // A poll redraws only when something changed, so the CI spinners keep turning undisturbed.
@@ -770,28 +798,27 @@ export default class PullRequests extends View {
         .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt))
         .slice(0, 20);
       // One list across the accounts, most recently updated first, as each search sorts.
-      this.prs = [...found.values()].sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : -1)).map((p) => {
-        const pr = {
-          number: p.number,
-          title: p.title,
-          draft: this.pending.get(p.url)?.draft ?? p.isDraft,
-          url: p.url,
-          repo: p.repository.name,
-          fullRepo: p.repository.nameWithOwner,
-          base: p.baseRefName,
-          head: p.headRefOid,
-          updated: p.updatedAt,
-          author: p.author?.login ?? "",
-          account: p.account,
-          decision: p.reviewDecision,
-          mergeable: p.mergeable,
-          mergeState: p.mergeStateStatus,
-          reviews: p.latestReviews.nodes.filter((v) => v.author).map((v) => ({ login: v.author.login, state: v.state })),
-          ci: CI[p.commits.nodes[0]?.commit.statusCheckRollup?.state] ?? null,
-        };
-        const a = this.atlantis.get(pr.url);
-        return a?.key === atlantisKey(pr) ? { ...pr, atlantis: a.state } : pr;
-      });
+      this.prs = [...found.values()].sort((a, b) => (b.updatedAt > a.updatedAt ? 1 : -1)).map((p) => ({
+        number: p.number,
+        title: p.title,
+        draft: this.pending.get(p.url)?.draft ?? p.isDraft,
+        url: p.url,
+        repo: p.repository.name,
+        fullRepo: p.repository.nameWithOwner,
+        base: p.baseRefName,
+        head: p.headRefOid,
+        updated: p.updatedAt,
+        author: p.author?.login ?? "",
+        account: p.account,
+        decision: p.reviewDecision,
+        mergeable: p.mergeable,
+        mergeState: p.mergeStateStatus,
+        reviews: p.latestReviews.nodes.filter((v) => v.author).map((v) => ({ login: v.author.login, state: v.state })),
+        ci: CI[p.commits.nodes[0]?.commit.statusCheckRollup?.state] ?? null,
+        atlantis: atlantisOf(p.commits.nodes[0]?.commit),
+        method: methodOf(p.repository),
+      }));
+      this.fresh = true;
       // An account that failed says so; the others' pull requests still show.
       this.error = failed.length ? failed.join("; ") : null;
     } catch (e) {
@@ -879,39 +906,6 @@ export default class PullRequests extends View {
     if (changed) cx.notify();
   }
 
-  // "planned" (an `atlantis/plan` status that passed), "unplanned" (one that did not pass yet) or
-  // "none" (no Atlantis on the head commit), read from GitHub now.
-  async atlantisOf(p) {
-    const [owner, name] = p.fullRepo.split("/");
-    const data = await this.read(CONTEXTS, { owner, name, number: p.number }, p.account);
-    const nodes = data.repository.pullRequest.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
-    const plan = nodes.find((n) => n.context === "atlantis/plan");
-    const state = !plan ? "none" : plan.state === "SUCCESS" ? "planned" : "unplanned";
-    this.atlantis.set(p.url, { key: atlantisKey(p), state });
-    return state;
-  }
-
-  // Tells the Atlantis pull requests among the approved, mergeable, blocked ones, so that their menu
-  // offers the apply: again only when the head commit, its checks or the merge state changed. A
-  // pull request that may merge already is checked when it merges (askMerge).
-  async checkAtlantis(cx) {
-    const found = new Map();
-    await Promise.all((this.prs ?? []).map((p) => {
-      if (p.draft || p.decision === "REVIEW_REQUIRED" || p.decision === "CHANGES_REQUESTED" || p.mergeable !== "MERGEABLE" || MERGE_STATES[p.mergeState]) return null;
-      if (this.atlantis.get(p.url)?.key === atlantisKey(p)) return null;
-      return this.once(`atlantis ${p.url}`, async () => {
-        try {
-          found.set(p.url, await this.atlantisOf(p));
-        } catch (e) {
-          // Not known: the row offers what the merge state allows, and the merge checks again.
-        }
-      });
-    }));
-    if (!found.size) return;
-    this.prs = this.prs.map((p) => (found.has(p.url) && atlantisKey(p) === this.atlantis.get(p.url)?.key ? { ...p, atlantis: found.get(p.url) } : p));
-    cx.notify();
-  }
-
   // "approved", "partial" or null, with the words for the tooltip.
   approval(p) {
     const approvers = (p.reviews ?? []).filter((v) => v.state === "APPROVED" && v.login !== p.author).map((v) => v.login);
@@ -953,10 +947,11 @@ export default class PullRequests extends View {
     return { review, ready, talk, lines };
   }
 
-  // A merged pull request: read only, so no right-click menu.
+  // A merged pull request: read only, so no right-click menu. One that merges now (see merge) has
+  // a spinner and "Merging…" until gh answers.
   mergedRow(t, p) {
     const on = this.active() && this.cursor === p.url;
-    const when = mergedAt(p.mergedAt);
+    const when = p.merging ? "Merging…" : mergedAt(p.mergedAt);
     return h_flex()
       .id(`merged-${p.repo}-${p.number}`)
       .w_full().min_w(0)
@@ -966,14 +961,15 @@ export default class PullRequests extends View {
       .rounded(8)
       .items_center()
       .gap(8)
-      .role("button").accessibility_label(`${p.repo} #${p.number} ${p.title}, merged ${when}`)
-      .tooltip(`${p.repo} #${p.number}: ${p.title}\nMerged ${when} ET`)
+      .role("button").accessibility_label(`${p.repo} #${p.number} ${p.title}, ${p.merging ? "merging" : `merged ${when}`}`)
+      .tooltip(`${p.repo} #${p.number}: ${p.title}\n${p.merging ? when : `Merged ${when} ET`}`)
       .border(1).border_color("#00000000")
       .when(on, (el) => el.bg(t.accent + "8c").border_color(t.accent))
       .when(!on, (el) => el.hover((s) => s.bg(t.foreground + "40").border_color(t.foreground + "59")))
       .on_click((_e, cx) => { this.open(p.url); cx.notify(); })
-      .child(h_flex().size(18).flex_none().items_center().justify_center().accessibility_label("Merged")
-        .child(svg("mods/t3-prs/pr-merged.svg").size(13).text_color(t.ansi5)))
+      .child(h_flex().size(18).flex_none().items_center().justify_center().accessibility_label(p.merging ? "Merging" : "Merged")
+        .child(p.merging ? svg("mods/t3-prs/spinner.svg").size(12).text_color(t.ansi5).spin(1800)
+          : svg("mods/t3-prs/pr-merged.svg").size(13).text_color(t.ansi5)))
       .child(div().flex_none().text_color(on ? t.muted : t.dim).child(`#${p.number}`))
       .child(div().min_w(0).truncate().text_color(t.muted).child(p.title))
       .child(div().flex_1().flex_shrink(1000).min_w(0).truncate().text_size(12).text_color(t.dim).child(p.repo))
