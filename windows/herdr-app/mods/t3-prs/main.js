@@ -11,7 +11,8 @@
 // description and changed files (see preview). Each action has a key, in the list and in the
 // quick view: `c` copies it for Slack, `d` moves it to Ready or to Draft, `t` merges it (asks
 // first), `f` asks for a fix agent, `x` closes it (asks first). The foot of the list shows the keys
-// of the row and what its tooltip says.
+// of the row and what its tooltip says. Shift with a letter works as the letter alone, so Shift+T
+// merges as `t` does (see keyOf).
 // Right-click a row for a menu of the same actions. Copy for Slack puts "[`repo`] title: url" on the clipboard,
 // as the `slackpr` zsh function does on macOS. Ready and Draft (`gh pr ready`, `--undo`: only the
 // draft state changes) move the row at once, before gh answers. Close asks first; the confirm
@@ -272,6 +273,8 @@ function menuRows(t, p, choose) {
 
 // The keys of a pull request's actions, as the foot of the list and the quick view name them.
 const actionKeys = (p) => actions(p).map(([id, , , key]) => `${key} ${id === "merge" && p.atlantis === "planned" ? "apply" : id}`);
+// The key of a key event, with Shift+letter read as the letter: Herdr spells Shift+T "shift-t".
+const keyOf = (e) => (/^[a-z]$/.test(e.key ?? "") && e.keystroke === `shift-${e.key}` ? e.key : e.keystroke);
 
 export default class PullRequests extends View {
   init(_props, cx) {
@@ -1080,7 +1083,7 @@ export default class PullRequests extends View {
       .id("pr-preview")
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
-        if (!this.previewKey(e.keystroke)) return;
+        if (!this.previewKey(keyOf(e))) return;
         cx.stop_propagation();
         cx.notify();
       })
@@ -1119,7 +1122,7 @@ export default class PullRequests extends View {
       .id("t3-prs-root")
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
-        if (!this.active() || !this.key(e.keystroke)) return;
+        if (!this.active() || !this.key(keyOf(e))) return;
         cx.stop_propagation();
         cx.notify();
       })
