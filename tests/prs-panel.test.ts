@@ -156,6 +156,22 @@ for (const { name, Mod } of COPIES) {
 			expect(ran(`t3-prs.draft:${url(1002)}`)).toBe(true);
 		});
 
+		// Herdr spells Shift+T "shift-t", with "t" as the key.
+		test("Shift with a letter works as the letter alone, in the list and in the quick view", async () => {
+			const vm = await keyboardVm();
+			const shift = (k: string) => find(vm.draw(), "t3-prs-root")!.handlers.on_key_down({ keystroke: `shift-${k}`, key: k }, vm.cx());
+			// #1002 is BLOCKED: Shift+T says why, as t does.
+			press(vm, "down");
+			shift("t");
+			expect(host.toasts.at(-1).body).toBe("repo-2 #1002: a required check or review is missing.");
+			shift("d");
+			expect(ran(`t3-prs.draft:${url(1002)}`)).toBe(true);
+			press(vm, "space");
+			const view = quickView(host.overlays.at(-1).props);
+			find(view.draw(), "pr-preview")!.handlers.on_key_down({ keystroke: "shift-c", key: "c" }, view.cx());
+			expect(host.closed).toContain("quick");
+		});
+
 		test("Esc gives the keyboard back to the pane, and the keys then do nothing", async () => {
 			const vm = await keyboardVm();
 			press(vm, "escape");
