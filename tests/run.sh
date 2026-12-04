@@ -1,14 +1,23 @@
 #!/bin/sh
-# Runs the tests in tests/ (bun test) in a sandbox, the same way bench/run.sh runs the suite.
-#   tests/run.sh [bun test args]
+# Runs the tests (bun test) in a sandbox, the same way bench/run.sh runs the suite.
+#   tests/run.sh [--fast | --live] [bun test args]
+# --fast: only tests/*.test.ts, a few seconds. They run the code in this process with fakes.
+# --live: only tests/live/. They open a test Herdr window or core, or run slow real programs (bd,
+# a full install). With no flag, both tiers run. A file argument (tests/keys.test.ts) runs only
+# the files you give.
 # HOME, the herdr-core session and the Herdr app home all point into /tmp/hb-<pid> (short: macOS caps
 # socket paths at 103 bytes) before Bun starts (Bun reads HOME once), so no test can reach the real
 # window, core or state (bench/lib/guard.ts checks it). The core session is herdrtest, not the bench's
-# herdrbench, so a test run and a bench run never share a core. switch.test.ts opens a test Herdr window.
+# herdrbench, so a test run and a bench run never share a core.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 BUN=$(command -v bun || echo "$HOME/.bun/bin/bun")
 [ -x "$BUN" ] || { echo "tests: bun not found" >&2; exit 1; }
+tier=all
+case "${1:-}" in
+  --fast) tier=fast; shift ;;
+  --live) tier=live; shift ;;
+esac
 ROOT=/tmp/hb-$$
 mkdir -p "$ROOT/h"
 export BENCH_ROOT="$ROOT" BENCH_REAL_PATH="$PATH" BENCH_REAL_HOME="$HOME"
@@ -18,8 +27,21 @@ export PATH="$HOME/.local/bin:$PATH"
 # The tests set their own Claude config folder.
 unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE CLAUDE_CONFIG_DIR
 cd "$here/.."
-# caffeinate keeps the Mac and its display awake: Herdr does not draw while the display sleeps.
+picked=
+for a in "$@"; do case $a in -*) ;; */* | *.ts) picked=1 ;; esac; done
+if [ -z "$picked" ]; then
+  case $tier in
+    fast) set -- ./tests/*.test.ts "$@" ;;
+    live) set -- ./tests/live/ "$@" ;;
+    all) set -- tests/ "$@" ;;
+  esac
+fi
 status=0
-/usr/bin/caffeinate -di "$BUN" test tests/ "$@" || status=$?
+if [ "$tier" = fast ]; then
+  "$BUN" test "$@" || status=$?
+else
+  # caffeinate keeps the Mac and its display awake: Herdr does not draw while the display sleeps.
+  /usr/bin/caffeinate -di "$BUN" test "$@" || status=$?
+fi
 [ -n "${TESTS_KEEP:-}" ] && echo "tests: sandbox kept in $ROOT" || rm -rf "$ROOT"
 exit "$status"

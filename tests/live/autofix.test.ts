@@ -4,18 +4,18 @@
 // on the event bus, so no GitHub query runs. omp is the compiled fake of tests/fakes/fake-agent.ts,
 // which reports the state written to $FAKE_AGENT_STATE_DIR/<terminal>. gh is answered in process:
 // `gh repo clone` makes a local git repo, so no clone reaches GitHub and no agent starts on a real
-// pull request. Run: tests/run.sh
-import { assertNotReal, BENCH_ROOT } from "../bench/lib/guard.ts";
-import { fakePi, orchFile, type FakePi } from "../bench/lib/orch.ts";
+// pull request. Run: tests/run.sh --live
+import { assertNotReal, BENCH_ROOT } from "../../bench/lib/guard.ts";
+import { fakePi, orchFile, type FakePi } from "../../bench/lib/orch.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { hc, Instance, startCore, stopAll } from "../bench/lib/instance.ts";
-import { run, waitFor } from "../bench/lib/proc.ts";
-import { prepareSandbox, type Sandbox } from "../bench/lib/sandbox.ts";
-import type { MergedPr, OpenPr, Poll } from "../orchestrator/.omp/extensions/herdr-pr-ready.ts";
+import { hc, Instance, startCore, stopAll } from "../../bench/lib/instance.ts";
+import { run, waitFor } from "../../bench/lib/proc.ts";
+import { prepareSandbox, type Sandbox } from "../../bench/lib/sandbox.ts";
+import type { MergedPr, OpenPr, Poll } from "../../orchestrator/.omp/extensions/herdr-pr-ready.ts";
 
-const repo = path.resolve(import.meta.dir, "..");
+const repo = path.resolve(import.meta.dir, "../..");
 const LONG = 240_000;
 const ME = "me";
 

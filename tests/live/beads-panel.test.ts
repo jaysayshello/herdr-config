@@ -1,12 +1,14 @@
 // The Beads panel (herdr-app/mods/t3-beads/main.js) in lib/modvm.ts, against the real bd on a beads
 // workspace in a temporary folder: it shows the bead in progress, the next one and the epic's tasks,
 // with a two-line card for each, and sets beads up in a folder that has none without git init.
+// It is in the live tier: bd init takes about 4 s and each bd call about 0.4 s.
+// tests/beads-inbox.test.ts has the case that needs no real bd.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { command, find, host, loadMod, ModVm, resetHost } from "../bench/lib/modvm.ts";
-import { about } from "../herdr-app/mods/t3-beads/plan.js";
+import { command, find, host, loadMod, ModVm, resetHost } from "../../bench/lib/modvm.ts";
+import { about } from "../../herdr-app/mods/t3-beads/plan.js";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "beads-panel-"));
 // The sandbox HOME has no bd settings: keep bd's usage metrics off for every bd this test runs.
@@ -14,7 +16,7 @@ process.env.DO_NOT_TRACK = "1";
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 let folder = "";
-const Mod = await loadMod(path.join(import.meta.dir, "../herdr-app/mods/t3-beads"));
+const Mod = await loadMod(path.join(import.meta.dir, "../../herdr-app/mods/t3-beads"));
 
 const sh = (cmd: string, args: string[], cwd: string) => {
 	const r = Bun.spawnSync([cmd, ...args], { cwd, env: process.env });
@@ -105,19 +107,4 @@ test("a folder without beads offers setup, which makes .beads and no git repo", 
 	expect(fs.existsSync(path.join(dir, ".beads"))).toBe(true);
 	expect(fs.existsSync(path.join(dir, ".git"))).toBe(false);
 	expect(host.toasts.at(-1)).toMatchObject({ title: "Beads set up", level: "success" });
-}, 60_000);
-
-test("runs no bd while the sidebar shows the Inbox, and reads once the lists show again", async () => {
-	show(path.join(tmp, "plain"));
-	const lists = { id: "lists", type: "column", children: [{ id: "beads", type: "block" }] };
-	const stack = { id: "sidebar-lists", type: "stack", active: "inbox", children: [lists, { id: "inbox", type: "block" }] };
-	host.layout = { id: "root", children: [stack] };
-	const vm = new ModVm(Mod).init();
-	vm.draw();
-	let turns = 0;
-	await until(vm, () => ++turns > 40);
-	expect(host.calls.length).toBe(0);
-	stack.active = "lists";
-	vm.draw();
-	expect(await until(vm, () => host.calls.some(c => c.cmd === "bd"))).toBe(true);
 }, 60_000);

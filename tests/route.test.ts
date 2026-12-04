@@ -31,9 +31,11 @@ if (!inner) {
 					HC_SESSION: "route-test",
 					HERDR_APP_HOME: path.join(home, "herdr-app"),
 				},
-				stdout: "inherit",
-				stderr: "inherit",
+				stdout: "pipe",
+				stderr: "pipe",
 			});
+			// The inner run's output shows only when it fails, so a green run prints one summary.
+			if (r.exitCode !== 0) process.stderr.write(r.stdout.toString() + r.stderr.toString());
 			expect(r.exitCode).toBe(0);
 		} finally {
 			fs.rmSync(home, { recursive: true, force: true });

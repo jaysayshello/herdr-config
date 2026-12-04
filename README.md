@@ -56,6 +56,6 @@ CAUTION: Do not edit the live files. The next install replaces them with the rep
 1. Change the files in the repo on a new branch.
 2. Run `./install-macos.sh`, or run `./install-windows.sh` in WSL.
 3. Make sure that Herdr shows the change. Herdr loads changes to mods, layouts and `keys.json` in approximately 1 second.
-4. Run `tests/run.sh`, then open a pull request.
+4. Run `tests/run.sh`, then open a pull request. `tests/run.sh --fast` runs the fast tests in a few seconds, and `tests/run.sh` runs all the tests.
 
 This repo is public. Do not put work names, tokens, internal URLs, account IDs or email addresses in it. For the performance tests, read `bench/README.md`. The pictures in `herdr-app/mods/t3-spaces/wizards/` are Dungeon Crawl Stone Soup tiles (CC0).
