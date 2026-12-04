@@ -148,17 +148,21 @@ export async function targets(exec: Exec, only: string | undefined, match: (info
 	const sid = me?.labels?.["herdr.space"];
 	const mine = spaces.find(s => (sid ? s.id === prefix(s) + sid : false));
 	const machine = mine?.machine ?? null;
-	const found: Target[] = [];
+	// One hc get (and match) per terminal, all at once; `found` keeps the order of herdr-app ls.
+	const checks: Promise<Target | undefined>[] = [];
 	for (const s of spaces) {
 		if ((s.machine ?? null) !== machine || (only && s.name !== only)) continue;
 		for (const tab of s.tabs)
 			for (const term of tab.terminals) {
 				const terminal = machine && term.terminal.startsWith(`${machine}/`) ? term.terminal.slice(machine.length + 1) : term.terminal;
-				const info = await hcGet(exec, terminal).catch(() => undefined);
-				if (info && (await match(info, terminal))) found.push({ terminal, pane: term.pane, space: s.name, own: s === mine, info });
+				checks.push(
+					hcGet(exec, terminal)
+						.catch(() => undefined)
+						.then(async info => (info && (await match(info, terminal)) ? { terminal, pane: term.pane, space: s.name, own: s === mine, info } : undefined)),
+				);
 			}
 	}
-	return found;
+	return (await Promise.all(checks)).filter((t): t is Target => t !== undefined);
 }
 
 // SIGTERM to the old tool, then types `command` in the shell that stays. Returns a failure note, or
@@ -222,7 +226,8 @@ export async function backIn(
 		const fg = info?.foreground?.pid ?? info?.pid;
 		const pid = fg ? await toolPid(exec, fg, want.name, info?.pid) : undefined;
 		if (pid && pid !== oldPid && agentTool(info?.status?.app) === want.app && want.states.includes(state)) return { target: t, ok: true, note: `${want.ok}${suffix}` };
-		await Bun.sleep(500);
+		// One check (hc get, then ps) takes about 15 ms; a 500 ms step added about 0.45 s to each restart.
+		await Bun.sleep(100);
 	}
 	return { target: t, ok: false, note: `failed: ${want.late} in 60 s${suffix}, look at ${terminal}` };
 }
