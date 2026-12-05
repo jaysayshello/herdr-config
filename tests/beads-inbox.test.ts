@@ -1,11 +1,15 @@
 // The Beads panel (herdr-app/mods/t3-beads/main.js) in lib/modvm.ts runs no bd while the sidebar
 // hides it. bd is answered from memory: this case reads only which commands the panel runs.
-// tests/live/beads-panel.test.ts runs the panel against the real bd.
-import { beforeEach, expect, test } from "bun:test";
+// tests/live/beads-panel.test.ts runs the panel against the real bd. This case runs against the
+// macOS and the Windows copies.
+import { beforeEach, describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { host, loadMod, ModVm, resetHost } from "../bench/lib/modvm.ts";
 
-const Mod = await loadMod(path.join(import.meta.dir, "../herdr-app/mods/t3-beads"));
+const COPIES = [
+	{ name: "macOS", Mod: await loadMod(path.join(import.meta.dir, "../herdr-app/mods/t3-beads")) },
+	{ name: "Windows", Mod: await loadMod(path.join(import.meta.dir, "../windows/herdr-app/mods/t3-beads")) },
+];
 const folder = "/nowhere/plain";
 
 beforeEach(() => {
@@ -26,16 +30,20 @@ async function until(vm: ModVm, ok: () => boolean) {
 	return ok();
 }
 
-test("runs no bd while the sidebar shows the Inbox, and reads once the lists show again", async () => {
-	const lists = { id: "lists", type: "column", children: [{ id: "beads", type: "block" }] };
-	const stack = { id: "sidebar-lists", type: "stack", active: "inbox", children: [lists, { id: "inbox", type: "block" }] };
-	host.layout = { id: "root", children: [stack] };
-	const vm = new ModVm(Mod).init();
-	vm.draw();
-	let turns = 0;
-	await until(vm, () => ++turns > 40);
-	expect(host.calls.length).toBe(0);
-	stack.active = "lists";
-	vm.draw();
-	expect(await until(vm, () => host.calls.some(c => c.cmd === "bd"))).toBe(true);
-});
+for (const { name, Mod } of COPIES) {
+	describe(name, () => {
+		test("runs no bd while the sidebar shows the Inbox, and reads once the lists show again", async () => {
+			const lists = { id: "lists", type: "column", children: [{ id: "beads", type: "block" }] };
+			const stack = { id: "sidebar-lists", type: "stack", active: "inbox", children: [lists, { id: "inbox", type: "block" }] };
+			host.layout = { id: "root", children: [stack] };
+			const vm = new ModVm(Mod).init();
+			vm.draw();
+			let turns = 0;
+			await until(vm, () => ++turns > 40);
+			expect(host.calls.length).toBe(0);
+			stack.active = "lists";
+			vm.draw();
+			expect(await until(vm, () => host.calls.some(c => c.cmd === "bd"))).toBe(true);
+		});
+	});
+}
