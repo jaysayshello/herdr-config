@@ -43,18 +43,52 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
-import { exec, theme, props, run, shared, spaces, focused, nextCommand, notify, openOverlay, closeOverlay, window } from "herdr";
+import * as fs from "fs/promises";
+import { exec, theme, props, run, shared, spaces, focused, nextCommand, notify, openOverlay, closeOverlay, window, appHome } from "herdr";
 import { checkCodeOwners } from "./owners.js";
 import { fetchComments, summarize } from "./comments.js";
 
 const EVERY = 5000;
-const QUERY = `{ viewer { pullRequests(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
-  nodes { number title isDraft url headRefOid baseRefName reviewDecision mergeable mergeStateStatus updatedAt author { login }
+const OPEN_FIELDS = `number title isDraft url headRefOid baseRefName reviewDecision mergeable mergeStateStatus updatedAt author { login }
     repository { name nameWithOwner isArchived squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
     latestReviews(first: 20) { nodes { state author { login } } }
-    commits(last: 1) { nodes { commit { statusCheckRollup { state } status { context(name: "atlantis/plan") { state } } } } } } }
+    commits(last: 1) { nodes { commit { statusCheckRollup { state } status { context(name: "atlantis/plan") { state } } } } }`;
+const MERGED_FIELDS = "number title url mergedAt repository { name isArchived }";
+const QUERY = `{ viewer { pullRequests(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
+  nodes { ${OPEN_FIELDS} } }
   merged: pullRequests(states: MERGED, first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) {
-    nodes { number title url mergedAt repository { name isArchived } } } } }`;
+    nodes { ${MERGED_FIELDS} } } } }`;
+// The same lists through search, which can leave orgs out (viewer.pullRequests can't).
+const SEARCH_QUERY = `query($open: String!, $merged: String!) {
+  open: search(query: $open, type: ISSUE, first: 50) { nodes { ... on PullRequest { ${OPEN_FIELDS} } } }
+  merged: search(query: $merged, type: ISSUE, first: 20) { nodes { ... on PullRequest { ${MERGED_FIELDS} } } } }`;
+
+// Orgs to leave out of the list, from t3-prs.local.json in the app folder: {"skipOrgs": ["org"]}.
+// The file stays on the computer, out of this public repo (work org names). Without it, or with
+// an empty list, the panel lists every pull request of mine. On Omarchy it leaves out the work
+// orgs, whose IP allow lists refuse that computer.
+async function skipOrgs() {
+  try {
+    const list = JSON.parse(await fs.readFile(`${appHome()}/t3-prs.local.json`, "utf8")).skipOrgs;
+    return Array.isArray(list) ? list.filter((o) => typeof o === "string" && /^[A-Za-z0-9-]+$/.test(o)) : [];
+  } catch {
+    return [];
+  }
+}
+
+// { pullRequests: { nodes }, merged: { nodes } }, as viewer gives them, without the skipped orgs.
+async function myPullRequests() {
+  const skip = await skipOrgs();
+  const args = skip.length
+    ? ["api", "graphql", "-f", `query=${SEARCH_QUERY}`,
+      "-f", `open=is:pr is:open author:@me sort:updated-desc ${skip.map((o) => `-org:${o}`).join(" ")}`,
+      "-f", `merged=is:pr is:merged author:@me sort:updated-desc ${skip.map((o) => `-org:${o}`).join(" ")}`]
+    : ["api", "graphql", "-f", `query=${QUERY}`];
+  const r = await exec("gh", args);
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited with ${r.code}`);
+  const data = JSON.parse(r.stdout).data;
+  return skip.length ? { pullRequests: { nodes: data.open.nodes }, merged: { nodes: data.merged.nodes } } : data.viewer;
+}
 
 // GitHub GraphQL through gh: `data`, or an error with gh's message.
 async function gql(query, vars = {}) {
@@ -735,9 +769,7 @@ export default class PullRequests extends View {
   async fetch(cx) {
     const before = JSON.stringify([this.prs, this.merged, this.error]);
     try {
-      const r = await exec("gh", ["api", "graphql", "-f", `query=${QUERY}`]);
-      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited with ${r.code}`);
-      const viewer = JSON.parse(r.stdout).data.viewer;
+      const viewer = await myPullRequests();
       this.merged = viewer.merged.nodes
         .filter((p) => !p.repository.isArchived)
         .map((p) => ({ number: p.number, title: p.title, url: p.url, repo: p.repository.name, mergedAt: p.mergedAt }))
