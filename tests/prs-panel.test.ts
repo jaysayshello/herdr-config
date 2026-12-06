@@ -532,3 +532,68 @@ for (const { name, Mod } of COPIES) {
 		});
 	});
 }
+
+// gh signed in to two accounts (a personal one and a work one): every account's pull requests show
+// whichever one is active, and each row's gh calls run as the account that found it. The macOS
+// copy, which Omarchy also runs; the Windows copy finds its accounts its own way.
+describe("macOS copy with two gh accounts", () => {
+	const Mod = COPIES[0].Mod;
+	// Each account's answer to a poll; null: that account's read fails.
+	let byAccount: Record<string, PrFixture | null>;
+	function twoAccounts() {
+		byAccount = { personal: prFixture(1, 1, "personal"), work: prFixture(2, 1, "work") };
+		const started: { account: string; args: string[] }[] = [];
+		host.exec = async (cmd, args) => {
+			if (cmd === "gh" && args[0] === "auth")
+				return ok({ hosts: { "github.com": [{ login: "personal", active: true }, { login: "work", active: false }] } });
+			if (cmd !== "/bin/sh") return answer(cmd, args);
+			// sh -c '<GH_TOKEN from gh auth token -u "$1">; exec gh "$@"' sh <account> <gh args...>
+			const account = args[3], gh = args.slice(4);
+			started.push({ account, args: gh });
+			const f = byAccount[account];
+			if (gh[0] === "api" && (gh[3] ?? "").includes("pullRequests(states: OPEN"))
+				return f ? ok(f) : { code: 1, stdout: "", stderr: "IP allow list refused" };
+			if (gh[0] === "pr") return ok("");
+			return { code: 1, stdout: "", stderr: "not in this test" };
+		};
+		return started;
+	}
+
+	test("both accounts' pull requests show, and a row's gh call runs as its account", async () => {
+		const started = twoAccounts();
+		const vm = new ModVm(Mod).init();
+		await vm.mod.load(vm.cx());
+		expect(vm.mod.prs.map((p: { url: string }) => p.url).sort()).toEqual([
+			"https://github.com/personal/repo-0/pull/1000",
+			"https://github.com/work/repo-0/pull/1000",
+			"https://github.com/work/repo-1/pull/1001",
+		]);
+		expect(vm.mod.merged.map((p: { url: string }) => p.url).sort()).toEqual([
+			"https://github.com/personal/repo-0/pull/900",
+			"https://github.com/work/repo-0/pull/900",
+		]);
+		expect(vm.mod.error).toBeNull();
+		await vm.mod.close("https://github.com/work/repo-1/pull/1001", vm.cx());
+		expect(started.filter(c => c.args[0] === "pr")).toEqual([
+			{ account: "work", args: ["pr", "close", "https://github.com/work/repo-1/pull/1001"] },
+		]);
+	});
+
+	test("an account whose read fails keeps its rows and says so; the other account's rows stay current", async () => {
+		twoAccounts();
+		const vm = new ModVm(Mod).init();
+		await vm.mod.load(vm.cx());
+		byAccount.work = null;
+		byAccount.personal!.data.viewer.pullRequests.nodes[0].title = "A new title";
+		await vm.mod.load(vm.cx(), true);
+		const prs = vm.mod.prs as { url: string; title: string }[];
+		expect(prs.map(p => p.url).sort()).toEqual([
+			"https://github.com/personal/repo-0/pull/1000",
+			"https://github.com/work/repo-0/pull/1000",
+			"https://github.com/work/repo-1/pull/1001",
+		]);
+		expect(prs.find(p => p.url.includes("/personal/"))!.title).toBe("A new title");
+		expect(vm.mod.merged.length).toBe(2);
+		expect(vm.mod.error).toBe("work: IP allow list refused");
+	});
+});

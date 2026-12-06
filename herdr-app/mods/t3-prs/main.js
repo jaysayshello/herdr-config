@@ -1,5 +1,7 @@
 // Your open pull requests on GitHub (through `gh`), in Ready and Draft groups, each with its
 // CI state. A click opens the pull request in the browser. Refreshes every 5 seconds.
+// Every account signed in to gh shows its pull requests, whichever one `gh auth switch` made
+// active: each row keeps the account that found it, and the row's gh calls run as that account.
 // Keys (tmux-keys sends them while the sidebar lists show): `t3-prs.down` past the last space
 // takes the keyboard into this list, `t3-prs.up` from its first row gives it back to the pane,
 // `t3-prs.jump` (cmd-alt-p) goes into the list from anywhere, or back out of it, `t3-prs.right`
@@ -76,25 +78,78 @@ async function skipOrgs() {
   }
 }
 
-// { pullRequests: { nodes }, merged: { nodes } }, as viewer gives them, without the skipped orgs.
-async function myPullRequests() {
-  const skip = await skipOrgs();
+// The logins signed in to gh on github.com, read again every 5 minutes (`gh auth status` checks
+// each token online) and kept in `cache` (the view's). [null] means gh's active account: gh is
+// too old for `auth status --json`.
+const ACCOUNTS_EVERY = 5 * 60_000;
+async function accounts(cache) {
+  if (cache.list && Date.now() - cache.at < ACCOUNTS_EVERY) return cache.list;
+  let list = [null];
+  try {
+    // gh exits 1 when one token fails its check, but still prints every account.
+    const r = await exec("gh", ["auth", "status", "--json", "hosts"]);
+    const logins = (JSON.parse(r.stdout).hosts?.["github.com"] ?? []).map((a) => a.login)
+      .filter((l) => typeof l === "string" && /^[A-Za-z0-9-]+$/.test(l));
+    if (logins.length) list = [...new Set(logins)];
+  } catch {
+    // An old gh: only the active account.
+  }
+  Object.assign(cache, { at: Date.now(), list });
+  return list;
+}
+
+// gh as `account` (a login from accounts()), or as gh's active account when it is null. The token
+// goes through the environment, never the command line, where ps would show it.
+function gh(args, account = null) {
+  if (!account) return exec("gh", args);
+  return exec("/bin/sh", ["-c", 'GH_TOKEN=$(gh auth token -u "$1") || exit 1; export GH_TOKEN; shift; exec gh "$@"',
+    "sh", account, ...args]);
+}
+
+// One account's { pullRequests: { nodes }, merged: { nodes } }, as viewer gives them, without the
+// skipped orgs, each node with the `account` that found it.
+async function pullRequestsOf(account, skip) {
   const args = skip.length
     ? ["api", "graphql", "-f", `query=${SEARCH_QUERY}`,
       "-f", `open=is:pr is:open author:@me sort:updated-desc ${skip.map((o) => `-org:${o}`).join(" ")}`,
       "-f", `merged=is:pr is:merged author:@me sort:updated-desc ${skip.map((o) => `-org:${o}`).join(" ")}`]
     : ["api", "graphql", "-f", `query=${QUERY}`];
-  const r = await exec("gh", args);
+  const r = await gh(args, account);
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited with ${r.code}`);
   const data = JSON.parse(r.stdout).data;
-  return skip.length ? { pullRequests: { nodes: data.open.nodes }, merged: { nodes: data.merged.nodes } } : data.viewer;
+  const lists = skip.length ? { open: data.open.nodes, merged: data.merged.nodes }
+    : { open: data.viewer.pullRequests.nodes, merged: data.viewer.merged.nodes };
+  const tag = (nodes) => nodes.filter(Boolean).map((p) => ({ ...p, account }));
+  return { pullRequests: { nodes: tag(lists.open) }, merged: { nodes: tag(lists.merged) } };
 }
 
-// GitHub GraphQL through gh: `data`, or an error with gh's message.
-async function gql(query, vars = {}) {
+const byUpdated = (a, b) => Date.parse(b.updatedAt ?? b.updated) - Date.parse(a.updatedAt ?? a.updated);
+const byMerge = (a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt);
+
+// Every account's pull requests together: open ones by last update, the last 20 merges. `failed`
+// has { account, why } of each account whose read failed; it throws when every read failed.
+async function myPullRequests(cache) {
+  const skip = await skipOrgs();
+  const list = await accounts(cache);
+  const results = await Promise.allSettled(list.map((a) => pullRequestsOf(a, skip)));
+  const failed = list.flatMap((account, i) => results[i].status === "rejected"
+    ? [{ account, why: String(results[i].reason?.message ?? results[i].reason) }] : []);
+  if (failed.length === list.length) throw results[0].reason;
+  const ok = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
+  const urls = new Set();
+  const once = (nodes) => nodes.filter((p) => !urls.has(p.url) && urls.add(p.url));
+  return {
+    pullRequests: { nodes: once(ok.flatMap((v) => v.pullRequests.nodes)).sort(byUpdated) },
+    merged: { nodes: once(ok.flatMap((v) => v.merged.nodes)).sort(byMerge).slice(0, 20) },
+    failed,
+  };
+}
+
+// GitHub GraphQL through gh, as `account` (see gh): `data`, or an error with gh's message.
+async function gql(query, vars = {}, account = null) {
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) if (v != null) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
-  const r = await exec("gh", args);
+  const r = await gh(args, account);
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited with ${r.code}`);
   return JSON.parse(r.stdout).data;
 }
@@ -180,7 +235,7 @@ const DETAILS = `query($owner: String!, $name: String!, $number: Int!) { reposit
 // { body, additions, deletions, changed, files } of a pull request, open or merged (from its url).
 async function fetchDetails(p) {
   const [, , , owner, name] = p.url.split("/");
-  const pr = (await gql(DETAILS, { owner, name, number: p.number })).repository.pullRequest;
+  const pr = (await gql(DETAILS, { owner, name, number: p.number }, p.account)).repository.pullRequest;
   return { body: pr.body ?? "", additions: pr.additions, deletions: pr.deletions, changed: pr.changedFiles, files: pr.files.nodes };
 }
 // Merge methods in the order to use them, as the poll's repository fields name them and `gh pr merge` takes them.
@@ -304,9 +359,11 @@ export default class PullRequests extends View {
     this.comments = new Map();
     // The follow-up reads of each poll: at most AT_ONCE at a time, shared when the same, and the
     // names ("comments <url>", "approval <url>") of the ones queued or running, so a refresh in
-    // the middle of a poll never starts a second one for the same pull request.
+    // the middle of a poll never starts a second one for the same pull request. One shared reader
+    // per gh account (see readAs).
     this.slot = limiter(AT_ONCE);
-    this.read = sharedReads(gql);
+    this.reads = new Map();
+    this.accounts = {};
     this.checking = new Set();
     this.seen = JSON.parse(localStorage.getItem("seen") ?? "{}");
     // The keyboard row: the key of an entry (see entries()) while this list holds the keyboard, and
@@ -617,7 +674,8 @@ export default class PullRequests extends View {
   }
 
   async close(url, cx) {
-    const r = await exec("gh", ["pr", "close", url]);
+    const p = (this.prs ?? []).find((q) => q.url === url);
+    const r = await gh(["pr", "close", url], p?.account);
     if (r.code === 0) notify({ title: "Pull request closed", body: url, level: "success" });
     else notify({ title: "Could not close the pull request", body: (r.stderr || r.stdout).trim(), level: "error" });
     await this.load(cx, true);
@@ -637,7 +695,7 @@ export default class PullRequests extends View {
     const mine = { draft };
     this.pending.set(url, mine);
     place(draft);
-    const r = await exec("gh", ["pr", "ready", String(p.number), "-R", p.fullRepo, ...(draft ? ["--undo"] : [])]);
+    const r = await gh(["pr", "ready", String(p.number), "-R", p.fullRepo, ...(draft ? ["--undo"] : [])], p.account);
     if (r.code === 0) notify({ title: draft ? "Moved to Draft" : "Moved to Ready", body: `${p.repo} #${p.number}`, level: "success" });
     else {
       notify({ title: `${what} failed`, body: (r.stderr || r.stdout).trim() || `gh exited with ${r.code}`, level: "error" });
@@ -697,7 +755,7 @@ export default class PullRequests extends View {
     let failed = null;
     try {
       const [owner, repo] = p.fullRepo.split("/");
-      const now = (await gql(RECHECK, { owner, name: repo, number: p.number })).repository.pullRequest;
+      const now = (await gql(RECHECK, { owner, name: repo, number: p.number }, p.account)).repository.pullRequest;
       const atlantis = atlantisOf(now.commits.nodes[0]?.commit);
       if (now.headRefOid !== head) failed = ["Merge stopped", again];
       else if (atlantis !== "none") {
@@ -706,7 +764,7 @@ export default class PullRequests extends View {
         failed = ["Merge stopped", `${name}: Atlantis plans it now; start the merge again to apply`];
       }
       else {
-        const r = await exec("gh", ["pr", "merge", String(p.number), "-R", p.fullRepo, `--${p.method.flag}`, "--match-head-commit", head]);
+        const r = await gh(["pr", "merge", String(p.number), "-R", p.fullRepo, `--${p.method.flag}`, "--match-head-commit", head], p.account);
         if (r.code !== 0) failed = ["Merge failed", (r.stderr || r.stdout).trim() || `gh exited with ${r.code}`];
       }
     } catch (e) {
@@ -731,7 +789,7 @@ export default class PullRequests extends View {
     const name = p ? `${p.fullRepo}#${p.number}` : url;
     if (!p) return notify({ title: "Apply stopped", body: `Not in the list any more: ${name}`, level: "error" });
     if (p.head !== head) return notify({ title: "Apply stopped", body: `New commits on ${name} since the confirmation; open the menu again`, level: "error" });
-    const r = await exec("gh", ["pr", "comment", String(p.number), "-R", p.fullRepo, "--body", "atlantis apply"]);
+    const r = await gh(["pr", "comment", String(p.number), "-R", p.fullRepo, "--body", "atlantis apply"], p.account);
     if (r.code === 0) notify({ title: "Apply asked", body: `${name}: Atlantis applies, then merges it.`, level: "success" });
     else notify({ title: "Apply failed", body: (r.stderr || r.stdout).trim() || `gh exited with ${r.code}`, level: "error" });
     await this.load(cx, true);
@@ -764,16 +822,28 @@ export default class PullRequests extends View {
     if (!this.error) await Promise.all([this.checkApprovals(cx), this.checkComments(cx)]);
   }
 
+  // The shared GraphQL reader of one gh account, for comments.js and owners.js.
+  readAs(account) {
+    const key = account ?? "";
+    if (!this.reads.has(key)) this.reads.set(key, sharedReads((query, vars) => gql(query, vars, account)));
+    return this.reads.get(key);
+  }
+
   // A poll redraws only when something changed, so the CI spinners keep turning undisturbed.
-  // Only a click on refresh turns the refresh icon.
+  // Only a click on refresh turns the refresh icon. An account whose read failed says so, and its
+  // rows stay as the last poll had them; the other accounts' pull requests still show.
   async fetch(cx) {
     const before = JSON.stringify([this.prs, this.merged, this.error]);
     try {
-      const viewer = await myPullRequests();
+      const viewer = await myPullRequests(this.accounts);
+      const down = viewer.failed.map((f) => f.account);
+      const kept = (rows) => (rows ?? []).filter((p) => down.includes(p.account ?? null));
       this.merged = viewer.merged.nodes
         .filter((p) => !p.repository.isArchived)
-        .map((p) => ({ number: p.number, title: p.title, url: p.url, repo: p.repository.name, mergedAt: p.mergedAt }))
-        .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
+        .map((p) => ({ number: p.number, title: p.title, url: p.url, repo: p.repository.name, mergedAt: p.mergedAt, account: p.account }))
+        .concat(kept(this.merged))
+        .sort(byMerge)
+        .slice(0, 20);
       this.prs = viewer.pullRequests.nodes.filter((p) => !p.repository.isArchived).map((p) => ({
         number: p.number,
         title: p.title,
@@ -785,6 +855,7 @@ export default class PullRequests extends View {
         head: p.headRefOid,
         updated: p.updatedAt,
         author: p.author?.login ?? "",
+        account: p.account,
         decision: p.reviewDecision,
         mergeable: p.mergeable,
         mergeState: p.mergeStateStatus,
@@ -792,8 +863,8 @@ export default class PullRequests extends View {
         ci: CI[p.commits.nodes[0]?.commit.statusCheckRollup?.state] ?? null,
         atlantis: atlantisOf(p.commits.nodes[0]?.commit),
         method: methodOf(p.repository),
-      }));
-      this.error = null;
+      })).concat(kept(this.prs)).sort(byUpdated);
+      this.error = viewer.failed.length ? viewer.failed.map((f) => `${f.account ?? "gh"}: ${f.why}`).join("; ") : null;
       this.fresh = true;
     } catch (e) {
       this.error = String(e.message ?? e);
@@ -827,7 +898,7 @@ export default class PullRequests extends View {
       if (this.comments.get(p.url)?.key === p.updated) return null;
       return this.once(`comments ${p.url}`, async () => {
         try {
-          this.comments.set(p.url, { key: p.updated, list: await fetchComments(this.read, p.fullRepo, p.number, p.author) });
+          this.comments.set(p.url, { key: p.updated, list: await fetchComments(this.readAs(p.account), p.fullRepo, p.number, p.author) });
           changed = true;
         } catch (e) {
           // Keep the last list; the next change of updatedAt tries again.
@@ -868,7 +939,7 @@ export default class PullRequests extends View {
       return this.once(`approval ${p.url}`, async () => {
         let result;
         try {
-          result = await checkCodeOwners(this.read, { repo: p.fullRepo, number: p.number, base: p.base, author: p.author, reviews: p.reviews });
+          result = await checkCodeOwners(this.readAs(p.account), { repo: p.fullRepo, number: p.number, base: p.base, author: p.author, reviews: p.reviews });
         } catch (e) {
           result = { error: String(e.message ?? e) };
         }
