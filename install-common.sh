@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# Shared by install-macos.sh and install-windows.sh, which source it. Not a script of its own.
+# Shared by install-macos.sh, install-windows.sh and install-omarchy.sh, which source it. Not a script of its own.
 # It never deletes a live file. A live file that differs from the repo is saved under
 # ~/.local/state/herdr-config/backup-<time>/ before it is replaced, so a run can be undone.
 # Copies, not symlinks: Herdr writes its files atomically, which replaces a symlink with a plain

@@ -5,8 +5,15 @@ PATH="/opt/homebrew/bin:$PATH"
 tab=${HERDR_ACTIVE_TAB_ID:?}
 sock=${HERDR_SOCKET_PATH:?}
 
+# One request per connection to Herdr's socket: nc on macOS, socat where there is no nc (Omarchy).
+if command -v nc >/dev/null; then
+  ask() { nc -U -w 2 "$sock"; }
+else
+  ask() { socat -t 2 - "UNIX-CONNECT:$sock"; }
+fi
+
 printf '{"id":"balance:export","method":"layout.export","params":{"tab_id":"%s"}}\n' "$tab" \
-  | nc -U -w 2 "$sock" \
+  | ask \
   | jq -c --arg tab "$tab" '
       def weight($d): if .type == "split" and .direction == $d
         then (.first | weight($d)) + (.second | weight($d)) else 1 end;
@@ -21,5 +28,5 @@ printf '{"id":"balance:export","method":"layout.export","params":{"tab_id":"%s"}
       | {id: "balance:set", method: "layout.set_split_ratio",
          params: {tab_id: $tab, path: .path, ratio: .ratio}}' \
   | while read -r req; do
-      printf '%s\n' "$req" | nc -U -w 2 "$sock" >/dev/null
+      printf '%s\n' "$req" | ask >/dev/null
     done

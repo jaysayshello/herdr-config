@@ -1,10 +1,10 @@
 # herdr-config
 
-This repo contains my configuration for [Herdr](https://herdr.dev), an app that runs AI agents in terminals. It has the configuration for macOS, for Windows with WSL, and for the Rex app.
+This repo contains my configuration for [Herdr](https://herdr.dev), an app that runs AI agents in terminals. It has the configuration for macOS, for Windows with WSL, for Omarchy (Linux), and for the Rex app.
 
 ## Install
 
-You must have Herdr and `jq` on the computer. To get `jq`, use `brew install jq` on macOS or `sudo apt install jq` in WSL.
+You must have Herdr and `jq` on the computer. To get `jq`, use `brew install jq` on macOS or `sudo apt install jq` in WSL. Omarchy has Herdr and `jq` already.
 
 Do these steps in a terminal. On Windows, use a WSL terminal. Run only the script for your system.
 
@@ -13,6 +13,7 @@ git clone https://github.com/jaysayshello/herdr-config
 cd herdr-config
 ./install-macos.sh      # on macOS
 ./install-windows.sh    # on Windows, in WSL
+./install-omarchy.sh    # on Omarchy
 ```
 
 Each script stops if you use it on the wrong system. The scripts do not delete live files. Before a script replaces a file, it keeps a copy of the old file in `~/.local/state/herdr-config/backup-<time>/`. After the first install, start each Claude Code session again to load the Herdr hook.
@@ -27,12 +28,19 @@ Each script stops if you use it on the wrong system. The scripts do not delete l
 |---|---|
 | `herdr-app/` (macOS desktop app) | `~/.config/herdr-app/` |
 | `herdr/` (terminal app) | `~/.config/herdr/` |
+| `omarchy/herdr/config.toml` (terminal app on Omarchy, with `herdr/scripts/`) | `~/.config/herdr/` |
 | `windows/herdr-app/` (Windows desktop app, read `windows/README.md`) | `C:\Users\<me>\.config\herdr-app` |
 | `windows/wsl/` | `~/.config/herdr-wsl/` and `~/.config/systemd/user/` in WSL |
 | `omp/extensions/`, `omp/launchagents/` | `~/.omp/agent/extensions/`, `~/Library/LaunchAgents/` |
 | `omp/config.yml` (the omp settings that cut clutter in agent replies) | Add its settings to `~/.omp/agent/config.yml` by hand. The install scripts do not copy it, because it would replace the other omp settings on that computer. |
 | `orchestrator/.omp/` | `~/Projects/herdr-orchestrator-2026-11-08/.omp/` |
 | `claude/hooks/` | `~/.claude/hooks/` (the script also adds the hook to `~/.claude/settings.json`) |
+
+## Omarchy
+
+Omarchy ships the Herdr terminal app, not the desktop app, so `install-omarchy.sh` installs only the terminal app's config and scripts. `omarchy/herdr/config.toml` has the same keys and panels as `herdr/config.toml`, plus Omarchy's settings: the terminal's theme, the window title that Hyprland shows, and no update check, because pacman updates Herdr. Herdr's own Claude Code integration (`herdr integration install claude`) reports Claude's state, so the script does not install `claude/`. `ctrl+r` needs `socat` or `nc`.
+
+Hyprland takes `ctrl+a`, `ctrl+d`, `alt+h` and `alt+l` before Herdr sees them. In my [dotfiles](https://github.com/jaysayshello/dotfiles), `ctrl+a` and `ctrl+d` move between Herdr panes first and then to the next window (`omarchy/hypr/scripts/focus-pane-or-window.sh`). `alt+h` and `alt+l` change the window focus, the same as skhd on the Mac.
 
 ## Features
 
@@ -54,7 +62,7 @@ Each script stops if you use it on the wrong system. The scripts do not delete l
 CAUTION: Do not edit the live files. The next install replaces them with the repo files.
 
 1. Change the files in the repo on a new branch.
-2. Run `./install-macos.sh`, or run `./install-windows.sh` in WSL.
+2. Run `./install-macos.sh`, or run `./install-windows.sh` in WSL, or `./install-omarchy.sh` on Omarchy.
 3. Make sure that Herdr shows the change. Herdr loads changes to mods, layouts and `keys.json` in approximately 1 second.
 4. Run `tests/run.sh`, then open a pull request. `tests/run.sh --fast` runs the fast tests in a few seconds, and `tests/run.sh` runs all the tests.
 

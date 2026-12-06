@@ -1,5 +1,5 @@
-// The quick checks of install-macos.sh and install-windows.sh: each stops at its first line on the
-// wrong system. HOME is a temp dir. tests/live/install-files.test.ts runs a full install.
+// The quick checks of install-macos.sh, install-windows.sh and install-omarchy.sh: each stops at its
+// first line on the wrong system. HOME is a temp dir. tests/live/install-files.test.ts runs a full install.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,5 +40,14 @@ test("each script refuses the other system and writes nothing", async () => {
 	const [, macErr, macCode] = await run("install-macos.sh");
 	expect(macCode).toBe(1);
 	expect(macErr).toContain("install-macos.sh is for macOS");
+	expect(readdirSync(home)).toEqual([]);
+});
+
+test("install-omarchy.sh refuses a system without Omarchy and writes nothing", async () => {
+	writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Darwin\n");
+	chmodSync(join(bin, "uname"), 0o755);
+	const [, macErr, macCode] = await run("install-omarchy.sh");
+	expect(macCode).toBe(1);
+	expect(macErr).toContain("install-omarchy.sh is for Omarchy");
 	expect(readdirSync(home)).toEqual([]);
 });
