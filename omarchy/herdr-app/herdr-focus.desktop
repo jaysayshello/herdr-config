@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Herdr Focus
+Comment=Opens herdr-focus:// links: shows the terminal in Herdr and pulses its border
+Exec=@APP@/scripts/herdr-focus.sh %u
+MimeType=x-scheme-handler/herdr-focus;
+NoDisplay=true
+Terminal=false

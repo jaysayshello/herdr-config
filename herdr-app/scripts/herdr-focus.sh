@@ -2,7 +2,8 @@
 # Opens a herdr-focus:// link: shows that terminal in Herdr.app and pulses its pane's border green.
 #   herdr-focus.sh herdr-focus://<space-id>/<terminal>     e.g. herdr-focus://sp0123abcd/t40
 # "Herdr Focus.app" (herdr-focus.applescript, built by herdr-focus-install.sh) runs this when a link
-# is clicked, for example the More row of an orchestrator report box.
+# is clicked on macOS, and herdr-focus.desktop (install-omarchy.sh) on Omarchy. An example is the
+# More row of an orchestrator report box.
 # Space ids change after a restart, so the terminal decides: a stale space id still finds it.
 # The pulse: Herdr draws the focus border only on the focused pane, so for a few seconds this
 # switches the layout's focus color between bright and dim green, then puts the file back as it was.
@@ -13,8 +14,10 @@ DIM="#4ade8033"
 STEPS=10        # 10 x 0.6 s: about 6 s
 STATE="${TMPDIR:-/tmp}/herdr-focus"
 
+LINUX=$([ "$(uname -s)" = Linux ] && echo 1)
 fail() {
-  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Herdr focus"' -e 'end run' "$1" >/dev/null 2>&1
+  if [ -n "$LINUX" ]; then notify-send --app-name=Herdr "Herdr focus" "$1" >/dev/null 2>&1
+  else osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Herdr focus"' -e 'end run' "$1" >/dev/null 2>&1; fi
   echo "herdr-focus: $1" >&2
   exit 1
 }
@@ -38,7 +41,9 @@ set -- $where
 herdr-app do space.select "{\"id\":\"$1\"}" >/dev/null &&
   herdr-app do tab.select "{\"id\":\"$2\"}" >/dev/null &&
   herdr-app do pane.focus "{\"pane\":\"$3\"}" >/dev/null || fail "Could not show $terminal"
-open -b dev.herdr.app
+# Bring Herdr forward: Hyprland on Omarchy, Launch Services on macOS.
+if [ -n "$LINUX" ]; then hyprctl dispatch 'hl.dsp.focus({ window = "class:^herdr-app$" })' >/dev/null 2>&1
+else open -b dev.herdr.app; fi
 
 # Pulse only a personal layout: Herdr replaces an edited shipped one (main, terminals, win98) at start.
 name=$(herdr-app status | jq -r '.layout // empty')
