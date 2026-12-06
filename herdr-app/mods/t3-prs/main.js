@@ -43,7 +43,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
-import { exec, theme, props, run, shared, spaces, focused, nextCommand, notify, openOverlay, closeOverlay } from "herdr";
+import { exec, theme, props, run, shared, spaces, focused, nextCommand, notify, openOverlay, closeOverlay, window } from "herdr";
 import { checkCodeOwners } from "./owners.js";
 import { fetchComments, summarize } from "./comments.js";
 
@@ -182,9 +182,11 @@ function mergedAt(iso, now = Date.now()) {
 // asks GitHub for the title again and starts an interactive zsh, which took a second or more.
 async function copyForSlack(p) {
   const text = `[\`${p.repo}\`] ${p.title}: ${p.url}`;
-  const r = await exec("/bin/sh", ["-c", 'printf "%s\\n" "$1" | pbcopy', "sh", text]);
+  // pbcopy on macOS, wl-copy on Linux (Omarchy).
+  const copier = window()?.platform === "linux" ? "wl-copy" : "pbcopy";
+  const r = await exec("/bin/sh", ["-c", `printf "%s\\n" "$1" | ${copier}`, "sh", text]);
   if (r.code === 0) notify({ title: "Copied for Slack", body: text, level: "success" });
-  else notify({ title: "Could not copy", body: (r.stderr || r.stdout).trim() || `pbcopy exited with ${r.code}`, level: "error" });
+  else notify({ title: "Could not copy", body: (r.stderr || r.stdout).trim() || `${copier} exited with ${r.code}`, level: "error" });
 }
 
 // Asks the orchestrator's PR fix agents (herdr-pr-autofix.ts) for an agent on this pull request:
@@ -809,7 +811,7 @@ export default class PullRequests extends View {
       this.seen[url] = new Date().toISOString();
       localStorage.setItem("seen", JSON.stringify(this.seen));
     }
-    exec("open", [url]).catch(() => null);
+    exec(window()?.platform === "linux" ? "xdg-open" : "open", [url]).catch(() => null);
   }
 
   // { count, fresh, text } of people's comments, or null when there are none.

@@ -41,7 +41,9 @@ if [ "$tier" = fast ]; then
   "$BUN" test "$@" || status=$?
 else
   # caffeinate keeps the Mac and its display awake: Herdr does not draw while the display sleeps.
-  /usr/bin/caffeinate -di "$BUN" test "$@" || status=$?
+  # Linux (Omarchy) has no caffeinate.
+  if [ -x /usr/bin/caffeinate ]; then /usr/bin/caffeinate -di "$BUN" test "$@" || status=$?
+  else "$BUN" test "$@" || status=$?; fi
 fi
 [ -n "${TESTS_KEEP:-}" ] && echo "tests: sandbox kept in $ROOT" || rm -rf "$ROOT"
 exit "$status"
