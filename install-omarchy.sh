@@ -3,7 +3,8 @@
 #   ./install-omarchy.sh               copy the files, then set up the parts that need it
 #   ./install-omarchy.sh --files-only  copy the files only: no link handler, ~/.bashrc line or reloads
 # The desktop app gets the Mac setup one to one (herdr-app/: layout, mods, scripts, settings,
-# theme), with Linux keys (omarchy/herdr-app/keys.json) and without Beads. Also: the terminal app
+# theme), with Linux keys (omarchy/herdr-app/keys.json) and without Beads, plus the Windows AI usage
+# panel (t3-usage) with its Linux collector (omarchy/herdr-app/mods/t3-usage/). Also: the terminal app
 # (omarchy/herdr/config.toml, herdr/scripts/), omp's per-terminal session resume for bash
 # (windows/wsl/omp-resume.bash), omp/, orchestrator/ and claude/. Omarchy's pacman updates omp
 # and Herdr's terminal app, and the desktop app updates itself, so there is no update job.
@@ -31,8 +32,15 @@ for m in "$REPO"/herdr-app/mods/*/; do
   m=$(basename "$m")
   [ "$m" = t3-beads ] || put "$REPO/herdr-app" "$APP" "mods/$m"
 done
+# The AI usage panel: the Windows panel, with the Node collector in place of the PowerShell one.
+put "$REPO/windows/herdr-app" "$APP" mods/t3-usage/main.js mods/t3-usage/mod.json mods/t3-usage/refresh.svg
+put "$REPO/omarchy/herdr-app" "$APP" mods/t3-usage
+command -v node >/dev/null || echo "The AI usage panel needs Node: omarchy pkg add nodejs" >&2
+# The Mac layout without Beads, with the Windows layout's usage block above the sidebar footer.
+usage=$(jq -c '.. | objects | select(.id == "usage")' "$REPO/windows/herdr-app/layouts/herdr-t3.json")
 layout=$(mktemp)
-jq 'walk(if type == "object" and has("children") then .children |= map(select(.id != "beads")) else . end)' \
+jq --argjson usage "$usage" 'walk(if type == "object" and has("children") then .children |= (map(select(.id != "beads"))
+    | map(if .id == "sidebar-footer" then ($usage, .) else . end)) else . end)' \
   "$REPO/herdr-app/layouts/herdr-t3.json" > "$layout"
 write "$APP/layouts/herdr-t3.json" "$layout"
 rm -f "$layout"

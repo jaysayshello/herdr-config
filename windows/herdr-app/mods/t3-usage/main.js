@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { appHome, exec, layout, nextCommand, run, theme } from "herdr";
+import { appHome, exec, layout, nextCommand, run, theme, window as hostWindow } from "herdr";
 
 // The panel asks every minute; the collector decides what's due (live quotas every 2 minutes
 // with backoff, API cost every 15, local tokens every time), so this doesn't hit rate limits.
@@ -294,12 +294,17 @@ export default class UsagePanel extends View {
 
     cx.spawn(async (cx) => {
       try {
-        const result = await exec("powershell.exe", [
-          "-NoProfile",
-          "-NonInteractive",
-          "-ExecutionPolicy", "Bypass",
-          "-File", `${appHome()}/mods/t3-usage/collect-usage.ps1`,
-        ], { timeout: EXEC_TIMEOUT });
+        // Windows runs the PowerShell collector; Omarchy (Linux) runs its Node port, which prints
+        // the same document (install-omarchy.sh copies omarchy/herdr-app/mods/t3-usage/ here).
+        const dir = `${appHome()}/mods/t3-usage`;
+        const result = hostWindow()?.platform === "linux"
+          ? await exec("node", [`${dir}/collect-usage.mjs`], { timeout: EXEC_TIMEOUT })
+          : await exec("powershell.exe", [
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy", "Bypass",
+            "-File", `${dir}/collect-usage.ps1`,
+          ], { timeout: EXEC_TIMEOUT });
         if (result.code !== 0) throw new Error("Collector failed");
         const parsed = JSON.parse(result.stdout.replace(/^\uFEFF/, "").trim());
         this.data = sanitizeUsage(parsed);
